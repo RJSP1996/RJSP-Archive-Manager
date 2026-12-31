@@ -1,7 +1,8 @@
-const { app, BrowserWindow, ipcMain, dialog, screen, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, protocol, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const nativeEngine = require('./nativeEngine.cjs');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -256,6 +257,57 @@ ipcMain.handle('rjsp:system-info', () => {
     workArea: activeDisplay.workArea,
   };
 });
+
+function getCodecs() {
+  return nativeEngine.resolveCodecPaths(process.resourcesPath, __dirname);
+}
+
+ipcMain.handle('rjsp:codec-status', () => getCodecs().status);
+ipcMain.handle('rjsp:list-drives', () => nativeEngine.listDrives());
+ipcMain.handle('rjsp:read-dir', (_evt, dirPath) => nativeEngine.readDir(dirPath));
+ipcMain.handle('rjsp:mkdir', (_evt, dirPath) => nativeEngine.mkdir(dirPath));
+ipcMain.handle('rjsp:rename-path', (_evt, oldPath, newName) =>
+  nativeEngine.renamePath(oldPath, newName)
+);
+ipcMain.handle('rjsp:delete-paths', (_evt, paths) =>
+  nativeEngine.deletePaths(paths, (p) => shell.trashItem(p))
+);
+ipcMain.handle('rjsp:read-file-bytes', (_evt, filePath) =>
+  nativeEngine.readFileBytes(filePath)
+);
+ipcMain.handle('rjsp:write-file-bytes', (_evt, filePath, bytes) =>
+  nativeEngine.writeFileBytes(filePath, bytes)
+);
+ipcMain.handle('rjsp:inspect-archive-native', (_evt, archivePath, password) =>
+  nativeEngine.inspectArchiveNative(getCodecs(), archivePath, password)
+);
+ipcMain.handle('rjsp:extract-archive-native', (_evt, opts) =>
+  nativeEngine.extractArchiveNative(getCodecs(), opts)
+);
+ipcMain.handle('rjsp:extract-entry-bytes-native', (_evt, archivePath, entryPath, password) =>
+  nativeEngine.extractEntryBytesNative(getCodecs(), archivePath, entryPath, password)
+);
+ipcMain.handle('rjsp:create-archive-native', (_evt, opts) =>
+  nativeEngine.createArchiveNative(getCodecs(), opts)
+);
+ipcMain.handle('rjsp:test-archive-native', (_evt, archivePath, password) =>
+  nativeEngine.testArchiveNative(getCodecs(), archivePath, password)
+);
+ipcMain.handle('rjsp:convert-archive-native', (_evt, opts) =>
+  nativeEngine.convertArchiveNative(getCodecs(), opts)
+);
+ipcMain.handle('rjsp:inspect-buffer-native', (_evt, filename, bytes, password) =>
+  nativeEngine.inspectBufferNative(getCodecs(), filename, bytes, password)
+);
+ipcMain.handle('rjsp:extract-buffer-native', (_evt, filename, bytes, opts) =>
+  nativeEngine.extractBufferNative(getCodecs(), filename, bytes, opts)
+);
+ipcMain.handle('rjsp:convert-buffer-native', (_evt, opts) =>
+  nativeEngine.convertBufferNative(getCodecs(), opts)
+);
+ipcMain.handle('rjsp:run-native-benchmark', () =>
+  nativeEngine.runNativeBenchmark(getCodecs())
+);
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

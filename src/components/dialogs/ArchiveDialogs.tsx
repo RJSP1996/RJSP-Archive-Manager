@@ -3,6 +3,7 @@ import { Eye, EyeOff, FolderOpen, Pause, Play } from 'lucide-react';
 import { ModalFrame } from '../ModalFrame';
 import { formatBytes, formatDuration } from '../../utils/formatters';
 import type {
+  AnyTargetFormat,
   CreateArchiveOptions,
   ExtractOptions,
   OverwritePolicy,
@@ -18,6 +19,21 @@ const btnPrimary =
 const btnSecondary =
   'desktop-btn h-8 px-4 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-medium text-[12px]';
 
+const FORMAT_EXT_MAP: Record<AnyTargetFormat, string> = {
+  zip: '.zip',
+  tar: '.tar',
+  tgz: '.tar.gz',
+  gz: '.gz',
+  '7z': '.7z',
+  zst: '.zst',
+  tzst: '.tar.zst',
+  xz: '.xz',
+  txz: '.tar.xz',
+  bz2: '.bz2',
+  lz4: '.lz4',
+  br: '.br',
+};
+
 /* ---------- Add / Create Archive ---------- */
 export function AddArchiveDialog({
   defaultName,
@@ -25,6 +41,7 @@ export function AddArchiveDialog({
   defaultLevel,
   sourceCount,
   isAddingToExisting,
+  isDesktop = false,
   onClose,
   onSubmit,
 }: {
@@ -33,13 +50,14 @@ export function AddArchiveDialog({
   defaultLevel: 0 | 1 | 3 | 5 | 7 | 9;
   sourceCount: number;
   isAddingToExisting: boolean;
+  isDesktop?: boolean;
   onClose: () => void;
   onSubmit: (opts: CreateArchiveOptions) => void;
 }) {
   const [name, setName] = useState(defaultName);
-  const [format, setFormat] = useState<WritableFormat>(defaultFormat);
+  const [format, setFormat] = useState<AnyTargetFormat>(defaultFormat);
   const [level, setLevel] = useState<0 | 1 | 3 | 5 | 7 | 9>(defaultLevel);
-  const [method, setMethod] = useState<'Deflate' | 'Store' | 'Gzip' | 'Tar'>('Deflate');
+  const [method, setMethod] = useState<'Deflate' | 'Store' | 'Gzip' | 'Tar' | 'LZMA2' | 'Zstandard'>('Deflate');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
@@ -52,6 +70,24 @@ export function AddArchiveDialog({
   const [comment, setComment] = useState('');
   const [error, setError] = useState('');
 
+  const selectFormat = (nextFmt: AnyTargetFormat) => {
+    setFormat(nextFmt);
+    const stem = name.replace(/\.(tar\.gz|tar\.bz2|tar\.xz|tar\.zst|tgz|tzst|txz|zipx|zip|7z|tar|gz|zst|xz|bz2|lz4|br)$/i, '');
+    setName(`${stem || 'Archive'}${FORMAT_EXT_MAP[nextFmt]}`);
+    if (nextFmt === '7z' || nextFmt === 'xz' || nextFmt === 'txz') {
+      setMethod('LZMA2');
+      setSolid(true);
+    } else if (nextFmt === 'zst' || nextFmt === 'tzst') {
+      setMethod('Zstandard');
+    } else if (nextFmt === 'tar') {
+      setMethod('Tar');
+    } else if (nextFmt === 'gz') {
+      setMethod('Gzip');
+    } else {
+      setMethod('Deflate');
+    }
+  };
+
   const handleOk = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
@@ -63,12 +99,13 @@ export function AddArchiveDialog({
       return;
     }
     setError('');
+    const supportsPw = format === 'zip' || format === '7z';
     onSubmit({
       name: name.trim(),
       format,
       compressionLevel: method === 'Store' ? 0 : level,
       method: format === 'tar' ? 'Tar' : format === 'gz' ? 'Gzip' : method,
-      password: format === 'zip' && password ? password : undefined,
+      password: supportsPw && password ? password : undefined,
       encryptionType: encType,
       comment: format === 'zip' ? comment : undefined,
       solid,
@@ -79,6 +116,17 @@ export function AddArchiveDialog({
     });
   };
 
+  const quickFormats: Array<{ id: AnyTargetFormat; label: string; desktopOnly?: boolean }> = [
+    { id: 'zip', label: 'ZIP' },
+    { id: 'tar', label: 'TAR' },
+    { id: 'tgz', label: 'TAR.GZ' },
+    { id: 'gz', label: 'GZIP' },
+    { id: '7z', label: '7Z', desktopOnly: true },
+    { id: 'tzst', label: 'TAR.ZST', desktopOnly: true },
+    { id: 'xz', label: 'XZ', desktopOnly: true },
+    { id: 'zst', label: 'ZST', desktopOnly: true },
+  ];
+
   return (
     <ModalFrame
       title={isAddingToExisting ? 'Add Files to Current Archive' : 'Archive Name and Parameters'}
@@ -87,7 +135,7 @@ export function AddArchiveDialog({
           ? `${sourceCount} item${sourceCount === 1 ? '' : 's'} queued for archiving`
           : 'Creates a new real binary archive in the current folder'
       }
-      widthClass="max-w-[560px]"
+      widthClass="max-w-[580px]"
       onClose={onClose}
       footer={
         <>
@@ -119,23 +167,30 @@ export function AddArchiveDialog({
           <div>
             <span className={labelCls}>Archive format</span>
             <div className="grid grid-cols-4 gap-1 p-1 rounded bg-[#1b1c20] border border-[var(--border-subtle)]">
-              {(['zip', 'tar', 'tgz', 'gz'] as WritableFormat[]).map((fmt) => (
+              {quickFormats.map((fmt) => (
                 <button
-                  key={fmt}
+                  key={fmt.id}
                   type="button"
-                  onClick={() => setFormat(fmt)}
-                  className={`h-7 rounded text-[11.5px] font-semibold transition-colors ${
-                    format === fmt
+                  onClick={() => selectFormat(fmt.id)}
+                  title={
+                    fmt.desktopOnly && !isDesktop
+                      ? 'Uses bundled Windows codecs in Desktop App'
+                      : fmt.label
+                  }
+                  className={`h-7 rounded text-[11px] font-semibold transition-colors ${
+                    format === fmt.id
                       ? 'bg-[var(--accent)] text-[var(--accent-text)]'
                       : 'text-[var(--text-secondary)] hover:text-white'
                   }`}
                 >
-                  {fmt === 'tgz' ? 'TAR.GZ' : fmt.toUpperCase()}
+                  {fmt.label}
                 </button>
               ))}
             </div>
             <p className="text-[11px] text-[var(--text-muted)] mt-1">
-              RAR writing requires a commercial SDK. 7Z/BZ2/XZ/ZST write via the Windows codec kit.
+              {isDesktop
+                ? 'Bundled Windows codecs active: 7z.exe, zstd.exe, xz.exe, lz4.exe, brotli.exe.'
+                : 'ZIP/TAR/TAR.GZ/GZ run in-browser; 7Z/ZST/XZ execute via bundled codecs in Desktop App.'}
             </p>
           </div>
 
@@ -168,12 +223,16 @@ export function AddArchiveDialog({
             <select
               id="comp-method"
               value={method}
-              onChange={(e) => setMethod(e.target.value as 'Deflate' | 'Store' | 'Gzip' | 'Tar')}
+              onChange={(e) =>
+                setMethod(e.target.value as 'Deflate' | 'Store' | 'Gzip' | 'Tar' | 'LZMA2' | 'Zstandard')
+              }
               disabled={format === 'tar' || format === 'gz'}
               className={inputCls}
             >
               <option value="Deflate">Deflate</option>
               <option value="Store">Store</option>
+              <option value="LZMA2">LZMA2 (7Z/XZ)</option>
+              <option value="Zstandard">Zstandard (ZST)</option>
             </select>
           </div>
           <div>
@@ -211,7 +270,7 @@ export function AddArchiveDialog({
           </div>
         </div>
 
-        {format === 'zip' && (
+        {(format === 'zip' || format === '7z') && (
           <div className="p-3 rounded-md bg-[#1e2024] border border-[var(--border-subtle)] space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-semibold text-white">Encryption (optional)</span>

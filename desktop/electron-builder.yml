@@ -8,6 +8,7 @@ directories:
 
 files:
   - main.cjs
+  - nativeEngine.cjs
   - preload.cjs
   - assets/**/*
   - from: ../dist

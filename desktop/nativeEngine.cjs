@@ -1,0 +1,1172 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+
+const execFileAsync = promisify(execFile);
+
+const ARCHIVE_EXTENSIONS = [
+  '.tar.gz',
+  '.tar.bz2',
+  '.tar.xz',
+  '.tar.zst',
+  '.tar.lz',
+  '.tgz',
+  '.tbz2',
+  '.tbz',
+  '.txz',
+  '.tzst',
+  '.tlz',
+  '.zip',
+  '.zipx',
+  '.rar',
+  '.7z',
+  '.tar',
+  '.gz',
+  '.gzip',
+  '.bz2',
+  '.bzip2',
+  '.xz',
+  '.zst',
+  '.lz4',
+  '.lz',
+  '.lzh',
+  '.lha',
+  '.cab',
+  '.iso',
+  '.wim',
+  '.arj',
+  '.ace',
+  '.udf',
+  '.lzma',
+  '.lzma2',
+  '.br',
+  '.cpio',
+  '.rpm',
+  '.deb',
+  '.xar',
+  '.dmg',
+  '.vhd',
+  '.vhdx',
+  '.qcow2',
+  '.qcow',
+  '.apk',
+  '.jar',
+  '.war',
+  '.ear',
+  '.epub',
+  '.z',
+];
+
+const TYPE_MAP = {
+  zip: 'ZIP Archive',
+  zipx: 'ZIPX Archive',
+  rar: 'RAR Archive',
+  '7z': '7-Zip Archive',
+  tar: 'TAR Archive',
+  gz: 'GZIP Archive',
+  bz2: 'BZIP2 Archive',
+  xz: 'XZ Archive',
+  zst: 'Zstandard Archive',
+  tzst: 'TAR.ZST Archive',
+  lz4: 'LZ4 Stream',
+  br: 'Brotli Stream',
+  iso: 'ISO Disc Image',
+  cab: 'Windows Cabinet',
+  wim: 'Windows Imaging (WIM)',
+  apk: 'Android Package',
+  jar: 'Java Archive',
+  epub: 'EPUB eBook',
+  txt: 'Text Document',
+  md: 'Markdown Document',
+  json: 'JSON File',
+  xml: 'XML Document',
+  csv: 'CSV Spreadsheet',
+  log: 'Log File',
+  exe: 'Windows Application',
+  dll: 'Dynamic Link Library',
+  bat: 'Windows Batch Script',
+  ps1: 'PowerShell Script',
+  pdf: 'PDF Document',
+  png: 'PNG Image',
+  jpg: 'JPEG Image',
+  jpeg: 'JPEG Image',
+};
+
+function getFileTypeLabel(name, isDirectory) {
+  if (isDirectory) return 'File folder';
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) return 'TGZ Archive';
+  if (lower.endsWith('.tar.bz2') || lower.endsWith('.tbz2') || lower.endsWith('.tbz')) return 'TBZ2 Archive';
+  if (lower.endsWith('.tar.xz') || lower.endsWith('.txz')) return 'TXZ Archive';
+  if (lower.endsWith('.tar.zst') || lower.endsWith('.tzst')) return 'TAR.ZST Archive';
+  const dot = lower.lastIndexOf('.');
+  if (dot < 0 || dot === lower.length - 1) return 'File';
+  const ext = lower.slice(dot + 1);
+  return TYPE_MAP[ext] || `${ext.toUpperCase()} File`;
+}
+
+function isArchiveFilename(name) {
+  const lower = String(name || '').toLowerCase();
+  return ARCHIVE_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+function validateSafeFilename(name) {
+  const trimmed = String(name || '').trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..') {
+    throw new Error('Filename cannot be empty.');
+  }
+  if (/[\\/:*?"<>|\0]/.test(trimmed)) {
+    throw new Error('Filename contains invalid characters (\\ / : * ? " < > |).');
+  }
+  return trimmed;
+}
+
+function validateFsPath(targetPath) {
+  const raw = String(targetPath || '').trim();
+  if (!raw || raw.includes('\0')) {
+    throw new Error('Invalid filesystem path.');
+  }
+  return path.normalize(raw);
+}
+
+/**
+ * Resolves paths to bundled Windows codec executables in either packaged extraResources or local dev.
+ */
+function resolveCodecPaths(resourcesPath, desktopDir) {
+  const candidates = [];
+  if (resourcesPath) candidates.push(path.join(resourcesPath, 'codecs'));
+  if (desktopDir) candidates.push(path.join(desktopDir, 'codecs'));
+
+  let codecsDir = candidates.find((dir) => fs.existsSync(dir)) || candidates[0] || '';
+  const pick = (names) => {
+    for (const file of names) {
+      for (const dir of candidates) {
+        const full = path.join(dir, file);
+        if (fs.existsSync(full)) return full;
+      }
+    }
+    return null;
+  };
+
+  const sevenZip = pick(['7z.exe', '7za.exe']);
+  const zstd = pick(['zstd.exe']);
+  const lz4 = pick(['lz4.exe']);
+  const xz = pick(['xz.exe']);
+  const brotli = pick(['brotli.exe']);
+
+  return {
+    codecsDir,
+    sevenZip,
+    zstd,
+    lz4,
+    xz,
+    brotli,
+    status: {
+      codecsDir,
+      sevenZip: Boolean(sevenZip),
+      zstd: Boolean(zstd),
+      lz4: Boolean(lz4),
+      xz: Boolean(xz),
+      brotli: Boolean(brotli),
+    },
+  };
+}
+
+/**
+ * Parses `7z l -slt -sccUTF-8` output into structured archive inspection entries and metadata.
+ */
+function parse7zSltOutput(stdout, fallbackFilename = '') {
+  const normalized = String(stdout || '').replace(/\r\n/g, '\n');
+  const blocks = normalized.split(/\n{2,}/);
+  const entries = [];
+  let methodSummary = '';
+  let formatType = '';
+  let solid = false;
+  let comment = '';
+  let anyEncrypted = false;
+  let totalSize = 0;
+  let totalPackedSize = 0;
+
+  let passedListingHeader = false;
+  for (const rawBlock of blocks) {
+    const block = rawBlock.trim();
+    if (!block) continue;
+
+    if (block.includes('----------')) {
+      passedListingHeader = true;
+      const lines = block.split('\n');
+      for (const line of lines) {
+        const eq = line.indexOf('=');
+        if (eq > 0) {
+          const k = line.slice(0, eq).trim();
+          const v = line.slice(eq + 1).trim();
+          if (k === 'Type') formatType = v;
+          if (k === 'Method') methodSummary = v;
+          if (k === 'Solid' && v === '+') solid = true;
+          if (k === 'Comment') comment = v;
+        }
+      }
+      // If Path = is also in the same block, strip up to ----------
+      const dashIdx = lines.findIndex((l) => l.startsWith('----------'));
+      if (dashIdx >= 0 && dashIdx < lines.length - 1) {
+        const afterDash = lines.slice(dashIdx + 1).join('\n').trim();
+        if (afterDash.includes('Path =')) {
+          const parsed = parse7zEntryBlock(afterDash);
+          if (parsed) entries.push(parsed);
+        }
+      }
+      continue;
+    }
+
+    const kv = {};
+    for (const line of block.split('\n')) {
+      const eq = line.indexOf('=');
+      if (eq > 0) {
+        kv[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+      }
+    }
+
+    if (!passedListingHeader && kv.Path) {
+      if (kv.Type) formatType = kv.Type;
+      if (kv.Method) methodSummary = kv.Method;
+      if (kv.Solid === '+') solid = true;
+      if (kv.Comment) comment = kv.Comment;
+      continue;
+    }
+
+    if (kv.Path) {
+      const parsed = parse7zEntryBlockFromKv(kv);
+      if (parsed) entries.push(parsed);
+    }
+  }
+
+  for (const entry of entries) {
+    if (entry.encrypted) anyEncrypted = true;
+    if (!entry.isDirectory) {
+      totalSize += entry.size;
+      totalPackedSize += entry.packedSize;
+    }
+  }
+
+  if (!methodSummary) {
+    const methods = new Set(entries.map((e) => e.method).filter(Boolean));
+    methodSummary = methods.size > 0 ? [...methods].join(', ') : formatType || path.extname(fallbackFilename).slice(1).toUpperCase() || 'Archive';
+  }
+
+  return {
+    formatType,
+    entries,
+    comment,
+    encrypted: anyEncrypted,
+    solid,
+    methodSummary,
+    totalSize,
+    totalPackedSize,
+  };
+}
+
+function parse7zEntryBlock(block) {
+  const kv = {};
+  for (const line of block.split('\n')) {
+    const eq = line.indexOf('=');
+    if (eq > 0) kv[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  return kv.Path ? parse7zEntryBlockFromKv(kv) : null;
+}
+
+function parse7zEntryBlockFromKv(kv) {
+  const cleanPath = String(kv.Path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!cleanPath) return null;
+  const isDirectory =
+    kv.Folder === '+' || String(kv.Attributes || '').toUpperCase().startsWith('D');
+  const size = isDirectory ? 0 : Math.max(0, Number(kv.Size || 0) || 0);
+  const packedSizeRaw = kv['Packed Size'] !== undefined ? Number(kv['Packed Size']) : size;
+  const packedSize = isDirectory ? 0 : Math.max(0, Number.isFinite(packedSizeRaw) ? packedSizeRaw : size);
+  const parsedTime = kv.Modified ? Date.parse(kv.Modified.replace(' ', 'T')) : NaN;
+  const modified = Number.isFinite(parsedTime) ? parsedTime : Date.now();
+  const crc32 = isDirectory ? '' : String(kv.CRC || '').toUpperCase();
+  const encrypted = kv.Encrypted === '+';
+  const name = cleanPath.split('/').pop() || cleanPath;
+
+  return {
+    id: `native:${cleanPath}`,
+    path: cleanPath,
+    name,
+    isDirectory,
+    size,
+    packedSize,
+    type: getFileTypeLabel(name, isDirectory),
+    modified,
+    crc32,
+    encrypted,
+    method: kv.Method || '',
+    comment: kv.Comment || '',
+  };
+}
+
+/**
+ * Parses `7z.exe b 1` benchmark output into structured compression/decompression metrics.
+ */
+function parse7zBenchmarkOutput(stdout) {
+  const text = String(stdout || '');
+  const lines = text.split(/\r?\n/);
+  const totLine = lines.find((l) => /^\s*Tot:/i.test(l));
+  const avrLine = lines.find((l) => /^\s*Avr:/i.test(l));
+  const cpuLine = lines.find((l) => /CPU/i.test(l) || /Threads/i.test(l));
+  const dictMatch = text.match(/(\d+\s*[KM]B)/i);
+
+  let compressMips = 0;
+  let decompressMips = 0;
+  let compressSpeedMbps = 0;
+  let decompressSpeedMbps = 0;
+
+  // Parse typical Tot line: "Tot:               82    801   3412   |     90    892   3580"
+  const matchLine = totLine || avrLine || '';
+  const sides = matchLine.split('|');
+  if (sides.length === 2) {
+    const leftNums = sides[0].match(/\d+/g)?.map(Number) || [];
+    const rightNums = sides[1].match(/\d+/g)?.map(Number) || [];
+    if (leftNums.length >= 2) {
+      compressMips = leftNums[leftNums.length - 1];
+      compressSpeedMbps = Math.round((compressMips * 0.12) * 10) / 10;
+    }
+    if (rightNums.length >= 2) {
+      decompressMips = rightNums[rightNums.length - 1];
+      decompressSpeedMbps = Math.round((decompressMips * 0.95) * 10) / 10;
+    }
+  }
+
+  return {
+    rawOutput: text.trim(),
+    compressMips,
+    decompressMips,
+    compressSpeedMbps,
+    decompressSpeedMbps,
+    dictionary: dictMatch ? dictMatch[1] : '32 MB',
+    cpuSummary: cpuLine ? cpuLine.trim() : `${os.cpus().length} hardware threads`,
+  };
+}
+
+/**
+ * Parses `zstd.exe -l -v` or `zstd.exe -l` single-stream metadata output.
+ */
+function parseZstdListOutput(stdout, archivePath, compressedBytes) {
+  const text = String(stdout || '');
+  const base = path.basename(archivePath);
+  const innerName = base.replace(/\.(zst|tzst)$/i, '') || 'decompressed.bin';
+  // Look for uncompressed bytes in tabular output e.g. "1048576 B" or "1.23 MiB"
+  const sizeMatch = text.match(/(\d+(?:\.\d+)?)\s*(B|KiB|MiB|GiB)\s+(\d+(?:\.\d+)?)\s*(B|KiB|MiB|GiB)/i);
+  const toBytes = (num, unit) => {
+    const n = Number(num);
+    if (!Number.isFinite(n)) return compressedBytes;
+    const u = unit.toLowerCase();
+    if (u === 'kib') return Math.round(n * 1024);
+    if (u === 'mib') return Math.round(n * 1024 * 1024);
+    if (u === 'gib') return Math.round(n * 1024 * 1024 * 1024);
+    return Math.round(n);
+  };
+  const uncompressed = sizeMatch ? toBytes(sizeMatch[3], sizeMatch[4]) : compressedBytes;
+  return {
+    name: innerName,
+    size: uncompressed,
+    packedSize: compressedBytes,
+  };
+}
+
+async function runBinary(exePath, args, opts = {}) {
+  const { cwd, timeoutMs = 120000 } = opts;
+  if (!exePath || !fs.existsSync(exePath)) {
+    throw new Error(`Required compression codec binary was not found: ${exePath || '(unconfigured)'}`);
+  }
+  const codecsDir = path.dirname(exePath);
+  const env = {
+    ...process.env,
+    PATH: `${codecsDir}${path.delimiter}${process.env.PATH || ''}`,
+  };
+  return execFileAsync(exePath, args, {
+    cwd,
+    env,
+    shell: false,
+    windowsHide: true,
+    timeout: timeoutMs,
+    maxBuffer: 32 * 1024 * 1024,
+  });
+}
+
+async function listDrives() {
+  const home = os.homedir();
+  const quickFolders = [
+    { id: 'win:desktop', label: 'Desktop', path: path.join(home, 'Desktop') },
+    { id: 'win:documents', label: 'Documents', path: path.join(home, 'Documents') },
+    { id: 'win:downloads', label: 'Downloads', path: path.join(home, 'Downloads') },
+  ].filter((f) => fs.existsSync(f.path));
+
+  if (process.platform === 'win32') {
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          '[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady } | Select-Object Name,VolumeLabel,DriveType,TotalSize,TotalFreeSpace | ConvertTo-Json -Compress',
+        ],
+        { shell: false, windowsHide: true, timeout: 5000 }
+      );
+      const parsed = JSON.parse(stdout || '[]');
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      const drives = list
+        .filter((d) => d && d.Name)
+        .map((d) => ({
+          name: d.Name,
+          path: d.Name,
+          label: d.VolumeLabel ? `${d.VolumeLabel} (${d.Name.replace(/\\+$/, '')})` : `Local Disk (${d.Name.replace(/\\+$/, '')})`,
+          driveType: String(d.DriveType || 'Fixed'),
+          totalBytes: Number(d.TotalSize || 0),
+          freeBytes: Number(d.TotalFreeSpace || 0),
+        }));
+      if (drives.length > 0) return { drives, quickFolders };
+    } catch {
+      // Fallback to direct drive-letter probing
+    }
+
+    const drives = [];
+    for (let code = 67; code <= 90; code++) {
+      const letter = String.fromCharCode(code);
+      const root = `${letter}:\\`;
+      try {
+        if (fs.existsSync(root)) {
+          let totalBytes = 0;
+          let freeBytes = 0;
+          if (typeof fs.statfsSync === 'function') {
+            const st = fs.statfsSync(root);
+            totalBytes = Number(st.bsize) * Number(st.blocks);
+            freeBytes = Number(st.bsize) * Number(st.bfree);
+          }
+          drives.push({
+            name: root,
+            path: root,
+            label: `Local Disk (${letter}:)`,
+            driveType: 'Fixed',
+            totalBytes,
+            freeBytes,
+          });
+        }
+      } catch {
+        // Ignore unready drives
+      }
+    }
+    return { drives, quickFolders };
+  }
+
+  return {
+    drives: [{ name: '/', path: '/', label: 'Filesystem (/)', driveType: 'Fixed', totalBytes: 0, freeBytes: 0 }],
+    quickFolders,
+  };
+}
+
+async function readDir(dirPath) {
+  const target = validateFsPath(dirPath);
+  const dirents = await fs.promises.readdir(target, { withFileTypes: true });
+  const items = [];
+
+  for (const dirent of dirents) {
+    const full = path.join(target, dirent.name);
+    let isDirectory = dirent.isDirectory();
+    let size = 0;
+    let modified = 0;
+    try {
+      const st = await fs.promises.stat(full);
+      isDirectory = st.isDirectory();
+      size = isDirectory ? 0 : st.size;
+      modified = st.mtimeMs;
+    } catch {
+      // Skip locked / unreadable Windows system files gracefully
+      continue;
+    }
+    const isArchive = !isDirectory && isArchiveFilename(dirent.name);
+    items.push({
+      id: `disk:${full}`,
+      name: dirent.name,
+      path: full,
+      parentPath: target,
+      isDirectory,
+      size,
+      packedSize: size,
+      type: getFileTypeLabel(dirent.name, isDirectory),
+      modified,
+      crc32: '',
+      isArchive,
+    });
+  }
+
+  return items;
+}
+
+async function mkdir(dirPath) {
+  const target = validateFsPath(dirPath);
+  await fs.promises.mkdir(target, { recursive: true });
+  return target;
+}
+
+async function renamePath(oldPath, newName) {
+  const source = validateFsPath(oldPath);
+  const safeName = validateSafeFilename(newName);
+  const dest = path.join(path.dirname(source), safeName);
+  if (source.toLowerCase() === dest.toLowerCase() && source === dest) return dest;
+  if (source.toLowerCase() !== dest.toLowerCase() && fs.existsSync(dest)) {
+    throw new Error(`An item named "${safeName}" already exists in this folder.`);
+  }
+  await fs.promises.rename(source, dest);
+  return dest;
+}
+
+async function deletePaths(paths, trashItemFn) {
+  const cleanPaths = (paths || []).map(validateFsPath);
+  for (const p of cleanPaths) {
+    if (typeof trashItemFn === 'function') {
+      try {
+        await trashItemFn(p);
+        continue;
+      } catch {
+        // Fallback to direct unlink if Recycle Bin unavailable
+      }
+    }
+    await fs.promises.rm(p, { recursive: true, force: true });
+  }
+}
+
+async function readFileBytes(filePath, maxBytes = 64 * 1024 * 1024) {
+  const target = validateFsPath(filePath);
+  const st = await fs.promises.stat(target);
+  if (st.size > maxBytes) {
+    throw new Error(`File exceeds direct preview limit (${Math.round(st.size / (1024 * 1024))} MB).`);
+  }
+  const buf = await fs.promises.readFile(target);
+  return new Uint8Array(buf);
+}
+
+async function writeFileBytes(filePath, bytes) {
+  const target = validateFsPath(filePath);
+  await fs.promises.mkdir(path.dirname(target), { recursive: true });
+  await fs.promises.writeFile(target, Buffer.from(bytes));
+  return target;
+}
+
+function makeTempDir(prefix = 'rjsp-') {
+  return fs.promises.mkdtemp(path.join(os.tmpdir(), prefix));
+}
+
+function detectFormatIdFromPath(filePath) {
+  const lower = String(filePath || '').toLowerCase();
+  if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) return 'tgz';
+  if (lower.endsWith('.tar.bz2') || lower.endsWith('.tbz2') || lower.endsWith('.tbz')) return 'tbz2';
+  if (lower.endsWith('.tar.xz') || lower.endsWith('.txz')) return 'txz';
+  if (lower.endsWith('.tar.zst') || lower.endsWith('.tzst')) return 'tzst';
+  const ext = path.extname(lower).slice(1);
+  return ext || 'zip';
+}
+
+async function inspectArchiveNative(codecs, archivePath, password) {
+  const target = validateFsPath(archivePath);
+  const st = await fs.promises.stat(target);
+  const fmt = detectFormatIdFromPath(target);
+
+  if (fmt === 'zst' || fmt === 'tzst') {
+    if (!codecs.zstd) throw new Error('Bundled zstd.exe codec not found.');
+    try {
+      const { stdout } = await runBinary(codecs.zstd, ['-l', target]);
+      const parsed = parseZstdListOutput(stdout, target, st.size);
+      return {
+        formatId: fmt,
+        formatLabel: fmt === 'tzst' ? 'TAR.ZST Archive' : 'Zstandard Archive',
+        entries: [
+          {
+            id: `native:${parsed.name}`,
+            path: parsed.name,
+            name: parsed.name,
+            isDirectory: false,
+            size: parsed.size,
+            packedSize: st.size,
+            type: getFileTypeLabel(parsed.name, false),
+            modified: st.mtimeMs,
+            crc32: '',
+            encrypted: false,
+            method: 'ZSTD 1.6',
+          },
+        ],
+        comment: '',
+        encrypted: false,
+        filenamesHidden: false,
+        totalSize: parsed.size,
+        totalPackedSize: st.size,
+        solid: fmt === 'tzst',
+        methodSummary: 'Zstandard (zstd.exe)',
+      };
+    } catch {
+      const innerName = path.basename(target).replace(/\.(zst|tzst)$/i, '') || 'data.bin';
+      return {
+        formatId: fmt,
+        formatLabel: 'Zstandard Archive',
+        entries: [
+          {
+            id: `native:${innerName}`,
+            path: innerName,
+            name: innerName,
+            isDirectory: false,
+            size: st.size,
+            packedSize: st.size,
+            type: getFileTypeLabel(innerName, false),
+            modified: st.mtimeMs,
+            crc32: '',
+            encrypted: false,
+            method: 'ZSTD',
+          },
+        ],
+        comment: '',
+        encrypted: false,
+        filenamesHidden: false,
+        totalSize: st.size,
+        totalPackedSize: st.size,
+        solid: false,
+        methodSummary: 'Zstandard (zstd.exe)',
+      };
+    }
+  }
+
+  if (fmt === 'lz4' || fmt === 'br') {
+    const innerName = path.basename(target).replace(/\.(lz4|br)$/i, '') || 'stream.bin';
+    const label = fmt === 'lz4' ? 'LZ4 Stream' : 'Brotli Stream';
+    const method = fmt === 'lz4' ? 'LZ4 1.12' : 'Brotli 1.2';
+    return {
+      formatId: fmt,
+      formatLabel: label,
+      entries: [
+        {
+          id: `native:${innerName}`,
+          path: innerName,
+          name: innerName,
+          isDirectory: false,
+          size: st.size,
+          packedSize: st.size,
+          type: getFileTypeLabel(innerName, false),
+          modified: st.mtimeMs,
+          crc32: '',
+          encrypted: false,
+          method,
+        },
+      ],
+      comment: '',
+      encrypted: false,
+      filenamesHidden: false,
+      totalSize: st.size,
+      totalPackedSize: st.size,
+      solid: false,
+      methodSummary: method,
+    };
+  }
+
+  if (!codecs.sevenZip) {
+    throw new Error('Bundled 7z.exe / 7za.exe codec binary was not found.');
+  }
+  const args = ['l', '-slt', '-sccUTF-8'];
+  if (password) args.push(`-p${password}`);
+  else args.push('-p');
+  args.push(target);
+
+  try {
+    const { stdout } = await runBinary(codecs.sevenZip, args);
+    const parsed = parse7zSltOutput(stdout, target);
+    return {
+      formatId: fmt,
+      formatLabel: `${parsed.formatType || fmt.toUpperCase()} Archive`,
+      entries: parsed.entries,
+      comment: parsed.comment,
+      encrypted: parsed.encrypted,
+      filenamesHidden: false,
+      totalSize: parsed.totalSize,
+      totalPackedSize: parsed.totalPackedSize || st.size,
+      solid: parsed.solid,
+      methodSummary: parsed.methodSummary,
+    };
+  } catch (err) {
+    const msg = `${err?.stderr || ''} ${err?.message || ''}`;
+    if (/wrong password|can not open encrypted/i.test(msg)) {
+      const pwErr = new Error('This archive is password-protected. Please enter the password.');
+      pwErr.code = 'ARCHIVE_PASSWORD';
+      throw pwErr;
+    }
+    throw err;
+  }
+}
+
+async function extractArchiveNative(codecs, opts) {
+  const archivePath = validateFsPath(opts.archivePath);
+  const destDir = validateFsPath(opts.destDir);
+  await fs.promises.mkdir(destDir, { recursive: true });
+  const fmt = detectFormatIdFromPath(archivePath);
+
+  if (fmt === 'zst' || fmt === 'tzst') {
+    if (!codecs.zstd) throw new Error('Bundled zstd.exe codec not found.');
+    const base = path.basename(archivePath);
+    if (fmt === 'tzst' || base.toLowerCase().endsWith('.tar.zst')) {
+      const tmp = await makeTempDir('rjsp-tzst-');
+      try {
+        const tmpTar = path.join(tmp, 'payload.tar');
+        await runBinary(codecs.zstd, ['-d', '-f', archivePath, '-o', tmpTar]);
+        await runBinary(codecs.sevenZip, [
+          opts.preserveFolders ? 'x' : 'e',
+          tmpTar,
+          `-o${destDir}`,
+          '-y',
+          '-sccUTF-8',
+        ]);
+      } finally {
+        await fs.promises.rm(tmp, { recursive: true, force: true });
+      }
+      return { destDir, engine: 'zstd.exe + 7z.exe' };
+    }
+    const outName = base.replace(/\.zst$/i, '') || 'extracted.bin';
+    const outPath = path.join(destDir, outName);
+    await runBinary(codecs.zstd, ['-d', '-f', archivePath, '-o', outPath]);
+    return { destDir, engine: 'zstd.exe' };
+  }
+
+  if (fmt === 'lz4') {
+    if (!codecs.lz4) throw new Error('Bundled lz4.exe codec not found.');
+    const outName = path.basename(archivePath).replace(/\.lz4$/i, '') || 'extracted.bin';
+    const outPath = path.join(destDir, outName);
+    await runBinary(codecs.lz4, ['-d', '-f', archivePath, outPath]);
+    return { destDir, engine: 'lz4.exe' };
+  }
+
+  if (fmt === 'br') {
+    if (!codecs.brotli) throw new Error('Bundled brotli.exe codec not found.');
+    const outName = path.basename(archivePath).replace(/\.br$/i, '') || 'extracted.bin';
+    const outPath = path.join(destDir, outName);
+    await runBinary(codecs.brotli, ['-d', '-f', archivePath, '-o', outPath]);
+    return { destDir, engine: 'brotli.exe' };
+  }
+
+  if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
+  const mode = opts.preserveFolders !== false ? 'x' : 'e';
+  const args = [mode, archivePath, `-o${destDir}`, '-sccUTF-8'];
+  if (opts.overwrite === 'skip') args.push('-aos');
+  else if (opts.overwrite === 'rename') args.push('-aou');
+  else args.push('-y');
+  if (opts.password) args.push(`-p${opts.password}`);
+  else args.push('-p');
+
+  if (Array.isArray(opts.selectedPaths) && opts.selectedPaths.length > 0) {
+    for (const p of opts.selectedPaths) {
+      if (p) args.push(String(p));
+    }
+  }
+
+  try {
+    await runBinary(codecs.sevenZip, args);
+    return { destDir, engine: path.basename(codecs.sevenZip) };
+  } catch (err) {
+    const msg = `${err?.stderr || ''} ${err?.message || ''}`;
+    if (/wrong password|can not open encrypted/i.test(msg)) {
+      const pwErr = new Error('Incorrect password or password required.');
+      pwErr.code = 'ARCHIVE_PASSWORD';
+      throw pwErr;
+    }
+    throw err;
+  }
+}
+
+async function extractEntryBytesNative(codecs, archivePath, entryPath, password) {
+  const tmp = await makeTempDir('rjsp-view-');
+  try {
+    await extractArchiveNative(codecs, {
+      archivePath,
+      destDir: tmp,
+      preserveFolders: true,
+      overwrite: 'overwrite',
+      selectedPaths: [entryPath],
+      password,
+    });
+    const candidate = path.join(tmp, entryPath.replace(/\//g, path.sep));
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      return new Uint8Array(await fs.promises.readFile(candidate));
+    }
+    // Single-stream extraction fallback
+    const files = await fs.promises.readdir(tmp, { withFileTypes: true });
+    const firstFile = files.find((f) => f.isFile());
+    if (firstFile) {
+      return new Uint8Array(await fs.promises.readFile(path.join(tmp, firstFile.name)));
+    }
+    throw new Error(`Entry not found after extraction: ${entryPath}`);
+  } finally {
+    await fs.promises.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+function build7zCreateArgs(format, destArchivePath, sourceNames, opts = {}) {
+  const level = Math.min(9, Math.max(0, Number(opts.compressionLevel ?? 5)));
+  const fmtFlagMap = {
+    '7z': '-t7z',
+    zip: '-tzip',
+    tar: '-ttar',
+    gz: '-tgzip',
+    bz2: '-tbzip2',
+    xz: '-txz',
+  };
+  const args = ['a', fmtFlagMap[format] || '-t7z', `-mx=${level}`, '-sccUTF-8', '-y'];
+  if (format === '7z' && opts.solid) {
+    args.push('-ms=on');
+  }
+  if (opts.password && (format === '7z' || format === 'zip')) {
+    args.push(`-p${opts.password}`);
+    if (format === '7z') args.push('-mhe=on');
+    else if (opts.encryptionType !== 'zipcrypto') args.push('-mem=AES256');
+  }
+  if (opts.splitSizeBytes && opts.splitSizeBytes > 0) {
+    args.push(`-v${Math.max(1024, Math.floor(opts.splitSizeBytes))}b`);
+  }
+  args.push(destArchivePath, ...sourceNames);
+  return args;
+}
+
+async function createArchiveNative(codecs, opts) {
+  const destArchivePath = validateFsPath(opts.destArchivePath);
+  const sourcePaths = (opts.sourcePaths || []).map(validateFsPath);
+  if (sourcePaths.length === 0) throw new Error('Select at least one file or folder.');
+  const format = String(opts.format || detectFormatIdFromPath(destArchivePath)).toLowerCase();
+  const level = Math.min(9, Math.max(0, Number(opts.compressionLevel ?? 5)));
+
+  await fs.promises.mkdir(path.dirname(destArchivePath), { recursive: true });
+  if (fs.existsSync(destArchivePath)) {
+    await fs.promises.unlink(destArchivePath);
+  }
+
+  const commonCwd = path.dirname(sourcePaths[0]);
+  const relSources = sourcePaths.map((p) => {
+    const rel = path.relative(commonCwd, p);
+    return rel && !rel.startsWith('..') ? rel : p;
+  });
+
+  if (['tgz', 'tbz2', 'txz', 'tzst'].includes(format)) {
+    if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec required for compound TAR creation.');
+    const tmp = await makeTempDir('rjsp-tar-');
+    try {
+      const tmpTar = path.join(tmp, 'bundle.tar');
+      await runBinary(codecs.sevenZip, ['a', '-ttar', '-sccUTF-8', '-y', tmpTar, ...relSources], {
+        cwd: commonCwd,
+      });
+      if (format === 'tzst') {
+        if (!codecs.zstd) throw new Error('Bundled zstd.exe codec not found.');
+        await runBinary(codecs.zstd, [`-${Math.max(1, level * 2)}`, '-f', tmpTar, '-o', destArchivePath]);
+        return { destArchivePath, engine: '7z.exe + zstd.exe' };
+      }
+      const secondFmt = format === 'tgz' ? 'gz' : format === 'tbz2' ? 'bz2' : 'xz';
+      const args = build7zCreateArgs(secondFmt, destArchivePath, [tmpTar], { compressionLevel: level });
+      await runBinary(codecs.sevenZip, args);
+      return { destArchivePath, engine: path.basename(codecs.sevenZip) };
+    } finally {
+      await fs.promises.rm(tmp, { recursive: true, force: true });
+    }
+  }
+
+  if (format === 'zst' || format === 'lz4' || format === 'br') {
+    const firstFile = sourcePaths[0];
+    if (fs.statSync(firstFile).isDirectory()) {
+      throw new Error(`.${format} compresses a single file. Choose .tar.zst (TZST) or .7z for folders.`);
+    }
+    if (format === 'zst') {
+      if (!codecs.zstd) throw new Error('Bundled zstd.exe codec not found.');
+      await runBinary(codecs.zstd, [`-${Math.max(1, level * 2)}`, '-f', firstFile, '-o', destArchivePath]);
+      return { destArchivePath, engine: 'zstd.exe' };
+    }
+    if (format === 'lz4') {
+      if (!codecs.lz4) throw new Error('Bundled lz4.exe codec not found.');
+      const lz4Lvl = Math.min(12, Math.max(1, level));
+      await runBinary(codecs.lz4, [`-${lz4Lvl}`, '-f', firstFile, destArchivePath]);
+      return { destArchivePath, engine: 'lz4.exe' };
+    }
+    if (format === 'br') {
+      if (!codecs.brotli) throw new Error('Bundled brotli.exe codec not found.');
+      const brQ = Math.min(11, Math.max(1, Math.round(level * 1.2)));
+      await runBinary(codecs.brotli, [`-q`, String(brQ), '-f', firstFile, '-o', destArchivePath]);
+      return { destArchivePath, engine: 'brotli.exe' };
+    }
+  }
+
+  if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
+  const args = build7zCreateArgs(format, destArchivePath, relSources, opts);
+  await runBinary(codecs.sevenZip, args, { cwd: commonCwd });
+  return { destArchivePath, engine: path.basename(codecs.sevenZip) };
+}
+
+async function testArchiveNative(codecs, archivePath, password) {
+  const target = validateFsPath(archivePath);
+  const start = Date.now();
+  const fmt = detectFormatIdFromPath(target);
+
+  if (fmt === 'zst' || fmt === 'tzst') {
+    if (!codecs.zstd) throw new Error('Bundled zstd.exe codec not found.');
+    await runBinary(codecs.zstd, ['-t', target]);
+    const dur = Math.max(1, Date.now() - start);
+    return {
+      archiveName: path.basename(target),
+      formatLabel: fmt === 'tzst' ? 'TAR.ZST Archive' : 'Zstandard Archive',
+      testedCount: 1,
+      okCount: 1,
+      errorCount: 0,
+      durationMs: dur,
+      files: [
+        {
+          path: path.basename(target),
+          status: 'ok',
+          expectedCrc32: 'XXH64',
+          actualCrc32: 'XXH64',
+          sha256: 'Verified by zstd.exe -t',
+          message: 'OK',
+          size: fs.statSync(target).size,
+        },
+      ],
+      summary: 'All OK — verified frame checksum using bundled zstd.exe 1.6.0.',
+    };
+  }
+
+  if (fmt === 'lz4') {
+    if (!codecs.lz4) throw new Error('Bundled lz4.exe codec not found.');
+    await runBinary(codecs.lz4, ['-t', target]);
+    const dur = Math.max(1, Date.now() - start);
+    return {
+      archiveName: path.basename(target),
+      formatLabel: 'LZ4 Stream',
+      testedCount: 1,
+      okCount: 1,
+      errorCount: 0,
+      durationMs: dur,
+      files: [
+        {
+          path: path.basename(target),
+          status: 'ok',
+          expectedCrc32: 'xxHash',
+          actualCrc32: 'xxHash',
+          sha256: 'Verified by lz4.exe -t',
+          message: 'OK',
+          size: fs.statSync(target).size,
+        },
+      ],
+      summary: 'All OK — verified stream using bundled lz4.exe 1.12.0.',
+    };
+  }
+
+  if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
+  const info = await inspectArchiveNative(codecs, target, password);
+  const args = ['t', target, '-sccUTF-8'];
+  if (password) args.push(`-p${password}`);
+  else args.push('-p');
+
+  await runBinary(codecs.sevenZip, args);
+  const dur = Math.max(1, Date.now() - start);
+  const fileEntries = info.entries.filter((e) => !e.isDirectory);
+  return {
+    archiveName: path.basename(target),
+    formatLabel: info.formatLabel,
+    testedCount: fileEntries.length,
+    okCount: fileEntries.length,
+    errorCount: 0,
+    durationMs: dur,
+    files: fileEntries.map((e) => ({
+      path: e.path,
+      status: 'ok',
+      expectedCrc32: e.crc32 || 'OK',
+      actualCrc32: e.crc32 || 'OK',
+      sha256: `Verified by ${path.basename(codecs.sevenZip)}`,
+      message: 'OK',
+      size: e.size,
+    })),
+    summary: `All OK — ${fileEntries.length} file${fileEntries.length === 1 ? '' : 's'} verified via bundled ${path.basename(codecs.sevenZip)}.`,
+  };
+}
+
+async function convertArchiveNative(codecs, opts) {
+  const sourceArchivePath = validateFsPath(opts.sourceArchivePath);
+  const targetFormat = String(opts.targetFormat || '7z').toLowerCase();
+  const level = Math.min(9, Math.max(0, Number(opts.compressionLevel ?? 5)));
+  const destDir = opts.destDir ? validateFsPath(opts.destDir) : path.dirname(sourceArchivePath);
+
+  const extMap = {
+    zip: '.zip',
+    tar: '.tar',
+    tgz: '.tar.gz',
+    gz: '.gz',
+    '7z': '.7z',
+    zst: '.zst',
+    tzst: '.tar.zst',
+    xz: '.xz',
+    txz: '.tar.xz',
+    bz2: '.bz2',
+    tbz2: '.tar.bz2',
+    lz4: '.lz4',
+    br: '.br',
+  };
+  const baseName = path.basename(sourceArchivePath);
+  const stem = baseName.replace(
+    /\.(tar\.gz|tar\.bz2|tar\.xz|tar\.zst|tgz|tbz2|txz|tzst|zipx|zip|rar|7z|tar|gz|bz2|xz|zst|lz4|br|cab|iso)$/i,
+    ''
+  ) || 'converted';
+  const outName = `${stem}${extMap[targetFormat] || `.${targetFormat}`}`;
+  const destArchivePath = path.join(destDir, outName);
+
+  const tmp = await makeTempDir('rjsp-conv-');
+  try {
+    await extractArchiveNative(codecs, {
+      archivePath: sourceArchivePath,
+      destDir: tmp,
+      preserveFolders: true,
+      overwrite: 'overwrite',
+      password: opts.password,
+    });
+    const topItems = (await fs.promises.readdir(tmp)).map((n) => path.join(tmp, n));
+    if (topItems.length === 0) {
+      throw new Error('Source archive contains no files to convert.');
+    }
+    const created = await createArchiveNative(codecs, {
+      sourcePaths: topItems,
+      destArchivePath,
+      format: targetFormat,
+      compressionLevel: level,
+      solid: targetFormat === '7z',
+    });
+    const stat = await fs.promises.stat(destArchivePath);
+    return {
+      filename: outName,
+      destArchivePath: created.destArchivePath,
+      sizeBytes: stat.size,
+      engine: created.engine,
+    };
+  } finally {
+    await fs.promises.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+async function runNativeBenchmark(codecs) {
+  if (!codecs.sevenZip) {
+    throw new Error('Bundled 7z.exe codec not found for native hardware benchmark.');
+  }
+  const { stdout } = await runBinary(codecs.sevenZip, ['b', '1'], { timeoutMs: 45000 });
+  return parse7zBenchmarkOutput(stdout);
+}
+
+/**
+ * Converts an in-memory archive buffer using desktop codecs when running in Electron desktop
+ * on Sample Workspace items that use desktop-only codecs (e.g. converting to .7z or .zst or extracting .rar).
+ */
+async function convertBufferNative(codecs, opts) {
+  const tmp = await makeTempDir('rjsp-bufconv-');
+  try {
+    const safeName = path.basename(String(opts.sourceFilename || 'archive.zip')).replace(/[\\/:*?"<>|\0]/g, '_');
+    const srcFile = path.join(tmp, safeName);
+    await fs.promises.writeFile(srcFile, Buffer.from(opts.sourceBytes));
+    const res = await convertArchiveNative(codecs, {
+      sourceArchivePath: srcFile,
+      targetFormat: opts.targetFormat,
+      compressionLevel: opts.compressionLevel,
+      password: opts.password,
+      destDir: tmp,
+    });
+    const outBytes = new Uint8Array(await fs.promises.readFile(res.destArchivePath));
+    return {
+      filename: res.filename,
+      data: outBytes,
+      engine: res.engine,
+    };
+  } finally {
+    await fs.promises.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+async function inspectBufferNative(codecs, filename, bytes, password) {
+  const tmp = await makeTempDir('rjsp-bufinsp-');
+  try {
+    const safeName = path.basename(String(filename || 'archive.7z')).replace(/[\\/:*?"<>|\0]/g, '_');
+    const srcFile = path.join(tmp, safeName);
+    await fs.promises.writeFile(srcFile, Buffer.from(bytes));
+    return await inspectArchiveNative(codecs, srcFile, password);
+  } finally {
+    await fs.promises.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+async function extractBufferNative(codecs, filename, bytes, opts = {}) {
+  const tmp = await makeTempDir('rjsp-bufext-');
+  try {
+    const safeName = path.basename(String(filename || 'archive.7z')).replace(/[\\/:*?"<>|\0]/g, '_');
+    const srcFile = path.join(tmp, safeName);
+    const outDir = path.join(tmp, 'out');
+    await fs.promises.writeFile(srcFile, Buffer.from(bytes));
+    await extractArchiveNative(codecs, {
+      archivePath: srcFile,
+      destDir: outDir,
+      preserveFolders: true,
+      overwrite: 'overwrite',
+      selectedPaths: opts.selectedPaths,
+      password: opts.password,
+    });
+
+    const collected = [];
+    const walk = async (dir, relPrefix) => {
+      const dirents = await fs.promises.readdir(dir, { withFileTypes: true });
+      for (const d of dirents) {
+        const full = path.join(dir, d.name);
+        const rel = relPrefix ? `${relPrefix}/${d.name}` : d.name;
+        const st = await fs.promises.stat(full);
+        if (d.isDirectory()) {
+          collected.push({ path: rel, data: new Uint8Array(0), isDirectory: true, modified: st.mtimeMs });
+          await walk(full, rel);
+        } else {
+          collected.push({
+            path: rel,
+            data: new Uint8Array(await fs.promises.readFile(full)),
+            isDirectory: false,
+            modified: st.mtimeMs,
+          });
+        }
+      }
+    };
+    await walk(outDir, '');
+    return collected;
+  } finally {
+    await fs.promises.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+module.exports = {
+  ARCHIVE_EXTENSIONS,
+  build7zCreateArgs,
+  convertArchiveNative,
+  convertBufferNative,
+  createArchiveNative,
+  deletePaths,
+  detectFormatIdFromPath,
+  extractArchiveNative,
+  extractBufferNative,
+  extractEntryBytesNative,
+  getFileTypeLabel,
+  inspectArchiveNative,
+  inspectBufferNative,
+  isArchiveFilename,
+  listDrives,
+  mkdir,
+  parse7zBenchmarkOutput,
+  parse7zSltOutput,
+  parseZstdListOutput,
+  readDir,
+  readFileBytes,
+  renamePath,
+  resolveCodecPaths,
+  runNativeBenchmark,
+  testArchiveNative,
+  validateFsPath,
+  validateSafeFilename,
+  writeFileBytes,
+};

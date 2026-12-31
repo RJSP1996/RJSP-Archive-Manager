@@ -1,12 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, Cpu, Gauge, Loader2, Play, RotateCcw } from 'lucide-react';
 import { ModalFrame } from '../ModalFrame';
 import { FORMAT_REGISTRY } from '../../engine/formatRegistry';
 import { ACCENT_PRESETS } from '../../engine/preferences';
+import { runSharedEngineBenchmark, type BenchmarkPassResult } from '../../engine/benchmark';
 import { formatBytes } from '../../utils/formatters';
+import { APP_VERSION } from '../../version';
 import type {
   AccentPreset,
+  AnyTargetFormat,
   AppPreferences,
+  CodecStatus,
   CompareDiffItem,
+  NativeBenchmarkResult,
   VfsNode,
   WritableFormat,
 } from '../../types/archive';
@@ -14,28 +20,32 @@ import type {
 const inputCls =
   'w-full h-8 px-2.5 rounded bg-[#1b1c20] border border-[var(--border-subtle)] text-[12.5px] text-white focus:outline-none focus:border-[var(--accent)]';
 const btnPrimary =
-  'desktop-btn h-8 px-4 rounded bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text)] font-semibold text-[12px]';
+  'desktop-btn h-8 px-4 rounded bg-[var(--accent)] hover:bg-[var(--accent-hover)] text-[var(--accent-text)] font-semibold text-[12px] disabled:opacity-50';
 const btnSecondary =
   'desktop-btn h-8 px-4 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-medium text-[12px]';
 
-/* ---------- Convert Archive ---------- */
+/* ---------- Convert Archive (Shared + 7Z/ZST/XZ/LZ4/BZ2/BR) ---------- */
 export function ConvertDialog({
   archiveName,
+  isDesktop = false,
   onConvert,
   onClose,
 }: {
   archiveName: string;
-  onConvert: (target: WritableFormat, level: 0 | 1 | 3 | 5 | 7 | 9) => void;
+  isDesktop?: boolean;
+  onConvert: (target: AnyTargetFormat, level: 0 | 1 | 3 | 5 | 7 | 9) => void;
   onClose: () => void;
 }) {
-  const [target, setTarget] = useState<WritableFormat>('tgz');
+  const [target, setTarget] = useState<AnyTargetFormat>(isDesktop ? '7z' : 'tgz');
   const [level, setLevel] = useState<0 | 1 | 3 | 5 | 7 | 9>(5);
+
+  const isCodecTarget = !['zip', 'tgz', 'tar', 'gz'].includes(target);
 
   return (
     <ModalFrame
       title="Convert Archive Format"
       subtitle={archiveName}
-      widthClass="max-w-[420px]"
+      widthClass="max-w-[460px]"
       onClose={onClose}
       footer={
         <>
@@ -43,7 +53,7 @@ export function ConvertDialog({
             Cancel
           </button>
           <button type="button" onClick={() => onConvert(target, level)} className={btnPrimary}>
-            Convert
+            Convert Archive
           </button>
         </>
       }
@@ -56,15 +66,28 @@ export function ConvertDialog({
           <select
             id="conv-fmt"
             value={target}
-            onChange={(e) => setTarget(e.target.value as WritableFormat)}
+            onChange={(e) => setTarget(e.target.value as AnyTargetFormat)}
             className={inputCls}
           >
-            <option value="zip">ZIP Archive (.zip)</option>
-            <option value="tgz">TAR.GZ Archive (.tar.gz)</option>
-            <option value="tar">TAR Tape Archive (.tar)</option>
-            <option value="gz">GZIP Single File (.gz)</option>
+            <optgroup label="Built-in Shared Engine (Web + Windows)">
+              <option value="zip">ZIP Archive (.zip)</option>
+              <option value="tgz">TAR.GZ Archive (.tar.gz)</option>
+              <option value="tar">TAR Tape Archive (.tar)</option>
+              <option value="gz">GZIP Single File (.gz)</option>
+            </optgroup>
+            <optgroup label="Bundled Windows Codecs (7z / zstd / xz / lz4 / brotli)">
+              <option value="7z">7-Zip LZMA2 Solid (.7z)</option>
+              <option value="tzst">Zstandard TAR Archive (.tar.zst)</option>
+              <option value="zst">Zstandard Single Stream (.zst)</option>
+              <option value="txz">XZ TAR Archive (.tar.xz)</option>
+              <option value="xz">XZ Single Stream (.xz)</option>
+              <option value="bz2">BZIP2 Single Stream (.bz2)</option>
+              <option value="lz4">LZ4 Fast Stream (.lz4)</option>
+              <option value="br">Brotli Compressed Stream (.br)</option>
+            </optgroup>
           </select>
         </div>
+
         <div>
           <label htmlFor="conv-lvl" className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
             Compression level
@@ -76,13 +99,239 @@ export function ConvertDialog({
             onChange={(e) => setLevel(Number(e.target.value) as 0 | 1 | 3 | 5 | 7 | 9)}
             className={inputCls}
           >
-            <option value={0}>Store</option>
+            <option value={0}>Store (no compression)</option>
+            <option value={1}>Fastest</option>
             <option value={3}>Fast</option>
-            <option value={5}>Normal</option>
+            <option value={5}>Normal (recommended)</option>
             <option value={7}>Good</option>
-            <option value={9}>Best</option>
+            <option value={9}>Best / Ultra</option>
           </select>
         </div>
+
+        <p className="text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+          {isCodecTarget
+            ? isDesktop
+              ? `Executes directly through bundled Windows codecs (${target === 'zst' || target === 'tzst' ? 'zstd.exe' : target === 'lz4' ? 'lz4.exe' : target === 'br' ? 'brotli.exe' : '7z.exe'}).`
+              : `Converting to .${target} runs via bundled native codecs inside the Windows Desktop App.`
+            : 'Re-packs all entries directly with full filename and timestamp preservation.'}
+        </p>
+      </div>
+    </ModalFrame>
+  );
+}
+
+/* ---------- Compression Benchmark & Hardware Test ---------- */
+export function BenchmarkDialog({
+  isDesktop = false,
+  codecStatus,
+  onClose,
+}: {
+  isDesktop?: boolean;
+  codecStatus?: CodecStatus | null;
+  onClose: () => void;
+}) {
+  const [running, setRunning] = useState(false);
+  const [workloadMb, setWorkloadMb] = useState<number>(2);
+  const [level, setLevel] = useState<1 | 3 | 5 | 7 | 9>(5);
+  const [sharedResult, setSharedResult] = useState<BenchmarkPassResult | null>(null);
+  const [nativeResult, setNativeResult] = useState<NativeBenchmarkResult | null>(null);
+  const [error, setError] = useState('');
+
+  const handleRun = async () => {
+    if (running) return;
+    setRunning(true);
+    setError('');
+    try {
+      // Yield frame so spinner updates immediately
+      await new Promise((r) => setTimeout(r, 20));
+      const res = await runSharedEngineBenchmark({
+        workloadBytes: workloadMb * 1024 * 1024,
+        level,
+      });
+      setSharedResult(res);
+
+      if (isDesktop && window.rjspDesktop?.runNativeBenchmark) {
+        try {
+          const nat = await window.rjspDesktop.runNativeBenchmark();
+          setNativeResult(nat);
+        } catch {
+          // Optional native pass if user clicked cancel or 7z.exe absent
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Benchmark failed.');
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  useEffect(() => {
+    void handleRun();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <ModalFrame
+      title="Compression Benchmark & Hardware Test"
+      subtitle="Measures real Deflate compression, decompression, CRC32/SHA-256 speed, and codec readiness"
+      widthClass="max-w-[580px]"
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" onClick={onClose} className={btnSecondary}>
+            Close
+          </button>
+          <button type="button" onClick={handleRun} disabled={running} className={btnPrimary}>
+            <span className="inline-flex items-center gap-1.5">
+              {running ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+              {running ? 'Running Test...' : 'Run Benchmark'}
+            </span>
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="bench-size" className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
+              Test workload size
+            </label>
+            <select
+              id="bench-size"
+              value={workloadMb}
+              disabled={running}
+              onChange={(e) => setWorkloadMb(Number(e.target.value))}
+              className={inputCls}
+            >
+              <option value={1}>1 MB (Quick)</option>
+              <option value={2}>2 MB (Standard)</option>
+              <option value={4}>4 MB (Extended)</option>
+              <option value={8}>8 MB (Sustained)</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="bench-lvl" className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
+              Compression preset
+            </label>
+            <select
+              id="bench-lvl"
+              value={level}
+              disabled={running}
+              onChange={(e) => setLevel(Number(e.target.value) as 1 | 3 | 5 | 7 | 9)}
+              className={inputCls}
+            >
+              <option value={1}>Fastest (Level 1)</option>
+              <option value={3}>Fast (Level 3)</option>
+              <option value={5}>Normal (Level 5)</option>
+              <option value={7}>Good (Level 7)</option>
+              <option value={9}>Maximum (Level 9)</option>
+            </select>
+          </div>
+        </div>
+
+        {sharedResult && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5" data-testid="benchmark-results">
+            <div className="p-2.5 rounded bg-[#1b1c20] border border-[var(--border-subtle)]">
+              <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
+                <Gauge size={11} className="text-[var(--accent)]" />
+                <span>Compress</span>
+              </div>
+              <div className="text-[15px] font-bold font-mono-tabular text-white mt-0.5">
+                {sharedResult.compressMBps} MB/s
+              </div>
+              <div className="text-[10.5px] font-mono-tabular text-[var(--text-muted)]">
+                {sharedResult.compressMs} ms
+              </div>
+            </div>
+            <div className="p-2.5 rounded bg-[#1b1c20] border border-[var(--border-subtle)]">
+              <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
+                <Gauge size={11} className="text-[#7fd4a6]" />
+                <span>Decompress</span>
+              </div>
+              <div className="text-[15px] font-bold font-mono-tabular text-white mt-0.5">
+                {sharedResult.decompressMBps} MB/s
+              </div>
+              <div className="text-[10.5px] font-mono-tabular text-[var(--text-muted)]">
+                {sharedResult.decompressMs} ms
+              </div>
+            </div>
+            <div className="p-2.5 rounded bg-[#1b1c20] border border-[var(--border-subtle)]">
+              <div className="text-[10.5px] text-[var(--text-muted)]">Space Saved</div>
+              <div className="text-[15px] font-bold font-mono-tabular text-[var(--accent)] mt-0.5">
+                {sharedResult.ratioPercent}%
+              </div>
+              <div className="text-[10.5px] font-mono-tabular text-[var(--text-muted)]">
+                {formatBytes(sharedResult.compressedBytes)}
+              </div>
+            </div>
+            <div className="p-2.5 rounded bg-[#1b1c20] border border-[var(--border-subtle)]">
+              <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
+                <Cpu size={11} />
+                <span>Hardware</span>
+              </div>
+              <div className="text-[15px] font-bold font-mono-tabular text-white mt-0.5">
+                {sharedResult.threads} Threads
+              </div>
+              <div className="text-[10.5px] font-mono-tabular text-[#7fd4a6]">
+                {sharedResult.integrityVerified ? 'CRC32 Verified' : 'Mismatch'}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {nativeResult && (
+          <div className="p-3 rounded bg-[#191d22] border border-[#3a4a5e] space-y-1.5 text-[11.5px]">
+            <div className="flex items-center justify-between text-white font-semibold">
+              <span>Native Windows 7-Zip LZMA2 Benchmark</span>
+              <span className="font-mono-tabular text-[var(--accent)]">{nativeResult.dictionary}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-3 font-mono-tabular text-[12px]">
+              <div>
+                Compressing: <strong className="text-white">{nativeResult.compressMips} MIPS</strong> (~{nativeResult.compressSpeedMbps} MB/s)
+              </div>
+              <div>
+                Decompressing: <strong className="text-white">{nativeResult.decompressMips} MIPS</strong> (~{nativeResult.decompressSpeedMbps} MB/s)
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="p-3 rounded bg-[#1b1c20] border border-[var(--border-subtle)] text-[11.5px] space-y-1.5">
+          <div className="flex items-center gap-1.5 text-white font-semibold">
+            <CheckCircle2 size={13} className="text-[#7fd4a6]" />
+            <span>
+              {isDesktop && codecStatus
+                ? 'Active Windows Bundled Compression Engines'
+                : 'Shared Engine & Desktop Codec Readiness'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 font-mono-tabular text-[11px]">
+            {[
+              ['7-Zip', isDesktop ? Boolean(codecStatus?.sevenZip) : true],
+              ['Zstd', isDesktop ? Boolean(codecStatus?.zstd) : true],
+              ['LZ4', isDesktop ? Boolean(codecStatus?.lz4) : true],
+              ['XZ', isDesktop ? Boolean(codecStatus?.xz) : true],
+              ['Brotli', isDesktop ? Boolean(codecStatus?.brotli) : true],
+            ].map(([lbl, ready]) => (
+              <div
+                key={String(lbl)}
+                className="flex items-center justify-between px-2 py-1 rounded bg-[#23252a] border border-[var(--border-subtle)]"
+              >
+                <span className="text-[var(--text-primary)]">{lbl}</span>
+                <span className={ready ? 'text-[#7fd4a6]' : 'text-[var(--text-muted)]'}>
+                  {isDesktop ? (ready ? 'OK' : 'N/A') : 'Kit'}
+                </span>
+              </div>
+            ))}
+          </div>
+          {sharedResult && (
+            <p className="text-[10.5px] font-mono-tabular text-[var(--text-muted)] truncate">
+              SHA-256 round-trip: {sharedResult.sha256}
+            </p>
+          )}
+        </div>
+
+        {error && <p className="text-[12px] text-[#f08080]">{error}</p>}
       </div>
     </ModalFrame>
   );
@@ -344,10 +593,12 @@ export function FormatsMatrixDialog({ onClose }: { onClose: () => void }) {
 export function SettingsDialog({
   prefs,
   onSave,
+  onResetWorkspace,
   onClose,
 }: {
   prefs: AppPreferences;
   onSave: (next: AppPreferences) => void;
+  onResetWorkspace?: () => void;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<'appearance' | 'integration' | 'compression'>('appearance');
@@ -363,11 +614,21 @@ export function SettingsDialog({
   return (
     <ModalFrame
       title="Settings — RJSP Archive Manager"
-      subtitle="Appearance, compression defaults, and Windows 10/11 integration"
+      subtitle="Appearance, compression defaults, workspace persistence, and Windows 10/11 integration"
       widthClass="max-w-[600px]"
       onClose={onClose}
       footer={
         <>
+          {onResetWorkspace && (
+            <button
+              type="button"
+              onClick={onResetWorkspace}
+              className={`${btnSecondary} mr-auto inline-flex items-center gap-1.5`}
+            >
+              <RotateCcw size={12} />
+              Reset Sample Workspace
+            </button>
+          )}
           <button type="button" onClick={onClose} className={btnSecondary}>
             Cancel
           </button>
@@ -587,7 +848,7 @@ export function AboutDialog({
   return (
     <ModalFrame
       title="About RJSP Archive Manager"
-      subtitle="Version 1.0.0 · Shared Web & Native Windows Edition"
+      subtitle={`Version ${APP_VERSION} · Shared Web & Native Windows Edition`}
       widthClass="max-w-[520px]"
       onClose={onClose}
       footer={
@@ -617,7 +878,7 @@ export function AboutDialog({
               Made by RJSP (Rodney Jan S. Parian)
             </p>
             <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5">
-              WinRAR-style universal archive manager · Build 1.0.0 (x64)
+              WinRAR-style universal archive manager · Build {APP_VERSION} (x64)
             </p>
           </div>
         </div>
@@ -625,7 +886,7 @@ export function AboutDialog({
         <div className="p-3 rounded bg-[#1b1c20] border border-[var(--border-subtle)] space-y-1.5 text-[12px] text-[var(--text-secondary)]">
           <p className="font-semibold text-white">Windows Desktop Build Kit (/desktop/)</p>
           <p>
-            Includes full source code, pre-compiled <span className="font-mono-tabular">dist/</span> UI, Electron main/preload wrapper, 11 pre-bundled Windows x64 compression engine binaries/DLLs (7-Zip, zstd, LZ4, XZ, Brotli), multi-resolution Windows icon (<span className="font-mono-tabular">icon.ico</span>: 16–256 px), NSIS installer config, Explorer context-menu registration, and automated scripts (<span className="font-mono-tabular">build-windows.bat</span> &amp; <span className="font-mono-tabular">build-windows.ps1</span>).
+            Includes full source code, pre-compiled <span className="font-mono-tabular">dist/</span> UI, Electron main/preload/nativeEngine wrapper, real Windows drives &amp; 11 pre-bundled x64 compression binaries/DLLs (7-Zip, zstd, LZ4, XZ, Brotli), multi-resolution Windows icon (<span className="font-mono-tabular">icon.ico</span>: 16–256 px), NSIS installer config, and automated scripts.
           </p>
           <p className="text-[11.5px] text-[var(--text-muted)]">
             Independent application inspired by classic Windows archive workflows. Uses zero proprietary WinRAR code, trademarks, or assets.

@@ -410,7 +410,13 @@ export async function createArchive(
   files: ArchiveInputFile[],
   options: CreateArchiveOptions
 ): Promise<{ data: Uint8Array; filename: string; format: WritableFormat }> {
-  const format = options.format;
+  if (!['zip', 'tar', 'tgz', 'gz'].includes(options.format)) {
+    throw new UnsupportedCodecError(
+      options.format.toUpperCase(),
+      `Creating .${options.format} archives uses the bundled Windows desktop codec engine (7z.exe / zstd.exe / xz.exe / lz4.exe / brotli.exe).`
+    );
+  }
+  const format = options.format as WritableFormat;
   const baseName = options.name.trim() || 'Archive';
   const extMap: Record<WritableFormat, string> = {
     zip: '.zip',

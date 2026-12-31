@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { ChevronDown, ChevronUp, Lock, Upload } from 'lucide-react';
 import { FileTypeIcon } from './FileTypeIcon';
 import { formatBytes, formatDateTime } from '../utils/formatters';
@@ -6,7 +6,7 @@ import type { SortColumn, SortDirection } from '../types/archive';
 
 export interface BrowserRowItem {
   id: string;
-  keyPath: string; // VFS path or archive entry path
+  keyPath: string; // VFS path, native disk path, or archive entry path
   name: string;
   isDirectory: boolean;
   isArchive: boolean;
@@ -27,6 +27,11 @@ interface FileBrowserProps {
   showGridLines: boolean;
   emptyMessage: string;
   isDraggingOver: boolean;
+  renamingKeyPath?: string | null;
+  renameValue?: string;
+  onRenameValueChange?: (val: string) => void;
+  onCommitInlineRename?: () => void;
+  onCancelInlineRename?: () => void;
   onSort: (col: SortColumn) => void;
   onSelect: (ids: Set<string>, anchorId?: string) => void;
   onOpenRow: (row: BrowserRowItem) => void;
@@ -55,6 +60,11 @@ export function FileBrowser({
   showGridLines,
   emptyMessage,
   isDraggingOver,
+  renamingKeyPath,
+  renameValue = '',
+  onRenameValueChange,
+  onCommitInlineRename,
+  onCancelInlineRename,
   onSort,
   onSelect,
   onOpenRow,
@@ -65,7 +75,26 @@ export function FileBrowser({
   onDropFiles,
 }: FileBrowserProps) {
   const anchorRef = useRef<string | null>(null);
+  const renameInputRef = useRef<HTMLInputElement>(null);
   const gridTemplate = COLUMNS.map((c) => c.width).join(' ');
+
+  // Focus and select filename stem (preserving extension) when inline rename starts
+  useEffect(() => {
+    if (!renamingKeyPath) return;
+    const input = renameInputRef.current;
+    if (!input) return;
+    input.focus();
+    const row = rows.find((r) => r.keyPath === renamingKeyPath);
+    const val = input.value;
+    if (row && !row.isDirectory) {
+      const dot = val.lastIndexOf('.');
+      if (dot > 0) {
+        input.setSelectionRange(0, dot);
+        return;
+      }
+    }
+    input.select();
+  }, [renamingKeyPath, rows]);
 
   const handleRowClick = (e: React.MouseEvent, row: BrowserRowItem) => {
     e.stopPropagation();
@@ -101,7 +130,9 @@ export function FileBrowser({
   return (
     <div
       className="relative flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--bg-window)] overflow-hidden select-none"
-      onClick={() => onSelect(new Set())}
+      onClick={() => {
+        if (!renamingKeyPath) onSelect(new Set());
+      }}
       onContextMenu={(e) => {
         e.preventDefault();
         onContextMenu(e, undefined);
@@ -188,6 +219,7 @@ export function FileBrowser({
 
             {rows.map((row) => {
               const isSelected = selectedIds.has(row.id);
+              const isRenaming = renamingKeyPath === row.keyPath;
               return (
                 <div
                   key={row.id}
@@ -196,10 +228,12 @@ export function FileBrowser({
                   tabIndex={0}
                   onClick={(e) => handleRowClick(e, row)}
                   onDoubleClick={(e) => {
+                    if (isRenaming) return;
                     e.stopPropagation();
                     onOpenRow(row);
                   }}
                   onKeyDown={(e) => {
+                    if (isRenaming) return;
                     if (e.key === 'Enter') onOpenRow(row);
                   }}
                   onContextMenu={(e) => {
@@ -226,10 +260,34 @@ export function FileBrowser({
                       isEncrypted={row.encrypted}
                       size={16}
                     />
-                    <span className={`truncate ${isSelected ? 'font-medium' : ''}`}>
-                      {row.name}
-                    </span>
-                    {row.encrypted && (
+                    {isRenaming ? (
+                      <input
+                        ref={renameInputRef}
+                        type="text"
+                        aria-label={`Rename ${row.name}`}
+                        value={renameValue}
+                        onClick={(e) => e.stopPropagation()}
+                        onDoubleClick={(e) => e.stopPropagation()}
+                        onChange={(e) => onRenameValueChange?.(e.target.value)}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            onCommitInlineRename?.();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            onCancelInlineRename?.();
+                          }
+                        }}
+                        onBlur={() => onCommitInlineRename?.()}
+                        className="flex-1 min-w-0 h-6 px-1.5 rounded bg-[#18191d] border border-[var(--accent)] text-[12.5px] text-white outline-none select-text"
+                      />
+                    ) : (
+                      <span className={`truncate ${isSelected ? 'font-medium' : ''}`}>
+                        {row.name}
+                      </span>
+                    )}
+                    {!isRenaming && row.encrypted && (
                       <Lock
                         size={11}
                         className="text-[var(--accent)] shrink-0"

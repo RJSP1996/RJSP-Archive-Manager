@@ -2,6 +2,10 @@ export type ArchiveEngineMode = 'native-rw' | 'native-ro' | 'desktop-codec' | 'i
 
 export type WritableFormat = 'zip' | 'tar' | 'tgz' | 'gz';
 
+export type DesktopCodecFormat = '7z' | 'zst' | 'tzst' | 'xz' | 'txz' | 'bz2' | 'lz4' | 'br';
+
+export type AnyTargetFormat = WritableFormat | DesktopCodecFormat;
+
 export interface FormatSpec {
   id: string;
   label: string;
@@ -79,9 +83,9 @@ export interface ArchiveInspectResult {
 
 export interface CreateArchiveOptions {
   name: string;
-  format: WritableFormat;
+  format: AnyTargetFormat;
   compressionLevel: 0 | 1 | 3 | 5 | 7 | 9;
-  method: 'Deflate' | 'Store' | 'Gzip' | 'Tar';
+  method: 'Deflate' | 'Store' | 'Gzip' | 'Tar' | 'LZMA2' | 'Zstandard';
   password?: string;
   encryptionType?: 'aes-256' | 'zipcrypto';
   comment?: string;
@@ -145,6 +149,7 @@ export interface FavoriteItem {
   label: string;
   path: string;
   kind: 'folder' | 'archive';
+  source?: 'sample' | 'native';
 }
 
 export type AccentPreset = 'amber' | 'steel' | 'emerald' | 'crimson' | 'violet';
@@ -173,6 +178,7 @@ export type SortColumn = 'name' | 'size' | 'packedSize' | 'type' | 'modified' | 
 export type SortDirection = 'asc' | 'desc';
 
 export interface ActiveLocation {
+  source?: 'sample' | 'native';
   folderPath: string;
   archivePath?: string;
   archiveSubPath: string; // "" for root inside archive, "src/components" for subfolder
@@ -212,6 +218,67 @@ export interface CompareDiffItem {
   rightCrc?: string;
 }
 
+export interface CodecStatus {
+  codecsDir: string;
+  sevenZip: boolean;
+  zstd: boolean;
+  lz4: boolean;
+  xz: boolean;
+  brotli: boolean;
+}
+
+export interface NativeDriveInfo {
+  name: string;
+  path: string;
+  label: string;
+  driveType: string;
+  totalBytes: number;
+  freeBytes: number;
+}
+
+export interface NativeQuickFolder {
+  id: string;
+  label: string;
+  path: string;
+}
+
+export interface NativeFsItem {
+  id: string;
+  name: string;
+  path: string;
+  parentPath: string;
+  isDirectory: boolean;
+  size: number;
+  packedSize: number;
+  type: string;
+  modified: number;
+  crc32: string;
+  isArchive: boolean;
+}
+
+export interface NativeInspectPayload {
+  formatId: string;
+  formatLabel: string;
+  entries: ArchiveEntry[];
+  comment: string;
+  encrypted: boolean;
+  filenamesHidden: boolean;
+  totalSize: number;
+  totalPackedSize: number;
+  solid: boolean;
+  methodSummary: string;
+}
+
+export interface NativeBenchmarkResult {
+  rawOutput: string;
+  compressMips: number;
+  decompressMips: number;
+  compressSpeedMbps: number;
+  decompressSpeedMbps: number;
+  dictionary: string;
+  cpuSummary: string;
+}
+
 export type DesktopBridge = {
   isDesktop: boolean;
   platform: string;
@@ -224,6 +291,64 @@ export type DesktopBridge = {
   selectFolder: () => Promise<string | null>;
   selectFiles: () => Promise<string[]>;
   getSystemInfo: () => Promise<{ hostname: string; platform: string; arch: string; appPath: string }>;
+  getCodecStatus?: () => Promise<CodecStatus>;
+  listDrives?: () => Promise<{ drives: NativeDriveInfo[]; quickFolders: NativeQuickFolder[] }>;
+  readDir?: (dirPath: string) => Promise<NativeFsItem[]>;
+  mkdir?: (dirPath: string) => Promise<string>;
+  renamePath?: (oldPath: string, newName: string) => Promise<string>;
+  deletePaths?: (paths: string[]) => Promise<void>;
+  readFileBytes?: (filePath: string) => Promise<Uint8Array>;
+  writeFileBytes?: (filePath: string, bytes: Uint8Array) => Promise<string>;
+  inspectArchiveNative?: (archivePath: string, password?: string) => Promise<NativeInspectPayload>;
+  extractArchiveNative?: (opts: {
+    archivePath: string;
+    destDir: string;
+    preserveFolders?: boolean;
+    overwrite?: OverwritePolicy;
+    selectedPaths?: string[];
+    password?: string;
+  }) => Promise<{ destDir: string; engine: string }>;
+  extractEntryBytesNative?: (
+    archivePath: string,
+    entryPath: string,
+    password?: string
+  ) => Promise<Uint8Array>;
+  createArchiveNative?: (opts: {
+    sourcePaths: string[];
+    destArchivePath: string;
+    format: AnyTargetFormat;
+    compressionLevel?: number;
+    password?: string;
+    encryptionType?: 'aes-256' | 'zipcrypto';
+    solid?: boolean;
+    splitSizeBytes?: number;
+  }) => Promise<{ destArchivePath: string; engine: string }>;
+  testArchiveNative?: (archivePath: string, password?: string) => Promise<TestArchiveResult>;
+  convertArchiveNative?: (opts: {
+    sourceArchivePath: string;
+    targetFormat: AnyTargetFormat;
+    compressionLevel?: number;
+    password?: string;
+    destDir?: string;
+  }) => Promise<{ filename: string; destArchivePath: string; sizeBytes: number; engine: string }>;
+  inspectBufferNative?: (
+    filename: string,
+    bytes: Uint8Array,
+    password?: string
+  ) => Promise<NativeInspectPayload>;
+  extractBufferNative?: (
+    filename: string,
+    bytes: Uint8Array,
+    opts?: { selectedPaths?: string[]; password?: string }
+  ) => Promise<Array<{ path: string; data: Uint8Array; isDirectory: boolean; modified: number }>>;
+  convertBufferNative?: (opts: {
+    sourceFilename: string;
+    sourceBytes: Uint8Array;
+    targetFormat: AnyTargetFormat;
+    compressionLevel?: number;
+    password?: string;
+  }) => Promise<{ filename: string; data: Uint8Array; engine: string }>;
+  runNativeBenchmark?: () => Promise<NativeBenchmarkResult>;
 };
 
 declare global {
