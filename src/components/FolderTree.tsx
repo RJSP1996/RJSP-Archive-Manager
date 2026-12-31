@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, HardDrive, Star, Archive, Folder } from 'lucide-react';
 import { FileTypeIcon } from './FileTypeIcon';
 import { formatBytes } from '../utils/formatters';
@@ -21,7 +21,7 @@ interface FolderTreeProps {
   onSelectArchive: (path: string, source?: 'sample' | 'native') => void;
 }
 
-export function FolderTree({
+function FolderTreeComponent({
   nodes,
   favorites,
   currentSource,
@@ -51,15 +51,32 @@ export function FolderTree({
     });
   };
 
+  const { folderChildrenMap, archives } = useMemo(() => {
+    const map = new Map<string, VfsNode[]>();
+    const arcList: VfsNode[] = [];
+    for (const n of nodes) {
+      if (n.isDirectory) {
+        const parentKey = n.parentPath.toLowerCase();
+        const list = map.get(parentKey);
+        if (list) list.push(n);
+        else map.set(parentKey, [n]);
+      } else if (n.isArchive) {
+        arcList.push(n);
+      }
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.name.localeCompare(b.name));
+    }
+    arcList.sort((a, b) => a.name.localeCompare(b.name));
+    return { folderChildrenMap: map, archives: arcList };
+  }, [nodes]);
+
   const renderFolderChildren = (parentPath: string, depth: number) => {
-    const childFolders = nodes
-      .filter((n) => n.isDirectory && n.parentPath.toLowerCase() === parentPath.toLowerCase())
-      .sort((a, b) => a.name.localeCompare(b.name));
+    const childFolders = folderChildrenMap.get(parentPath.toLowerCase()) ?? [];
 
     return childFolders.map((folder) => {
-      const hasSub = nodes.some(
-        (n) => n.isDirectory && n.parentPath.toLowerCase() === folder.path.toLowerCase()
-      );
+      const subChildren = folderChildrenMap.get(folder.path.toLowerCase());
+      const hasSub = Boolean(subChildren && subChildren.length > 0);
       const isOpen = expanded.has(folder.path);
       const isActive =
         currentSource === 'sample' &&
@@ -100,10 +117,6 @@ export function FolderTree({
       );
     });
   };
-
-  const archives = nodes
-    .filter((n) => n.isArchive && !n.isDirectory)
-    .sort((a, b) => a.name.localeCompare(b.name));
 
   return (
     <aside
@@ -284,3 +297,5 @@ export function FolderTree({
     </aside>
   );
 }
+
+export const FolderTree = memo(FolderTreeComponent);

@@ -232,7 +232,9 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const workspaceReadyRef = useRef(false);
+  const skipPersistRef = useRef(true);
   const skipBlurCommitRef = useRef(false);
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   const launchIntentHandlerRef = useRef<(intent: LaunchIntent) => void>(() => {});
 
   const updateTabById = useCallback((tabId: string, updater: (prev: WorkspaceTab) => WorkspaceTab) => {
@@ -292,10 +294,16 @@ export default function App() {
         if (!active) return;
         setNodes(initialNodes);
         workspaceReadyRef.current = true;
+        setTimeout(() => {
+          skipPersistRef.current = false;
+        }, 500);
       } catch {
         if (active) {
           setNodes(buildEmptyWorkspace());
           workspaceReadyRef.current = true;
+          setTimeout(() => {
+            skipPersistRef.current = false;
+          }, 500);
         }
       } finally {
         if (active) setLoading(false);
@@ -308,10 +316,10 @@ export default function App() {
 
   // Persist workspace changes automatically to IndexedDB (debounced)
   useEffect(() => {
-    if (!workspaceReadyRef.current || nodes.length === 0) return;
+    if (!workspaceReadyRef.current || skipPersistRef.current || nodes.length === 0) return;
     const timer = window.setTimeout(() => {
       void savePersistedWorkspace(nodes);
-    }, 250);
+    }, 800);
     return () => window.clearTimeout(timer);
   }, [nodes]);
 
@@ -451,17 +459,31 @@ export default function App() {
     [activeTab.id, updateTabById]
   );
 
-  const upsertNode = useCallback((newNode: VfsNode) => {
+  const upsertNodes = useCallback((newNodes: VfsNode[]) => {
+    if (newNodes.length === 0) return;
     setNodes((prev) => {
-      const idx = prev.findIndex((n) => n.path.toLowerCase() === newNode.path.toLowerCase());
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = newNode;
-        return copy;
+      const copy = [...prev];
+      const indexMap = new Map<string, number>();
+      for (let i = 0; i < copy.length; i++) {
+        indexMap.set(copy[i].path.toLowerCase(), i);
       }
-      return [...prev, newNode];
+      for (const node of newNodes) {
+        const key = node.path.toLowerCase();
+        const existingIdx = indexMap.get(key);
+        if (existingIdx !== undefined) {
+          copy[existingIdx] = node;
+        } else {
+          indexMap.set(key, copy.length);
+          copy.push(node);
+        }
+      }
+      return copy;
     });
   }, []);
+
+  const upsertNode = useCallback((newNode: VfsNode) => {
+    upsertNodes([newNode]);
+  }, [upsertNodes]);
 
   const ensureFolderPath = useCallback((folderPath: string) => {
     const clean = folderPath.replace(/\//g, '\\').replace(/\\+$/, '');
@@ -1485,6 +1507,10 @@ export default function App() {
 
       const totalBytes = files.reduce((s, f) => s + f.data.length, 0) || 1;
       let processedBytes = 0;
+      let lastProgressAt = 0;
+      let lastYieldAt = performance.now();
+      const existingPathsSet = new Set(nodes.map((n) => n.path.toLowerCase()));
+      const extractedNodes: VfsNode[] = [];
 
       for (let i = 0; i < files.length; i++) {
         while (pauseOpRef.current && !cancelOpRef.current) {
@@ -1503,20 +1529,24 @@ export default function App() {
         const pct = Math.min(100, ((i + 1) / Math.max(1, files.length)) * 100);
         const eta = speed > 0 ? ((totalBytes - processedBytes) / speed) * 1000 : 0;
 
-        setProgress({
-          operation: `Extracting ${arcNode.name}`,
-          currentFile: f.path,
-          processedFiles: i + 1,
-          totalFiles: files.length,
-          processedBytes,
-          totalBytes,
-          percent: pct,
-          speedBytesPerSec: speed,
-          elapsedMs,
-          etaMs: eta,
-          paused: false,
-          statusText: `Unpacking to ${destRoot}`,
-        });
+        const now = performance.now();
+        if (i === files.length - 1 || now - lastProgressAt >= 50) {
+          lastProgressAt = now;
+          setProgress({
+            operation: `Extracting ${arcNode.name}`,
+            currentFile: f.path,
+            processedFiles: i + 1,
+            totalFiles: files.length,
+            processedBytes,
+            totalBytes,
+            percent: pct,
+            speedBytesPerSec: speed,
+            elapsedMs,
+            etaMs: eta,
+            paused: false,
+            statusText: `Unpacking to ${destRoot}`,
+          });
+        }
 
         const relWindows = opts.preserveFolders
           ? f.path.replace(/\//g, '\\')
@@ -1530,7 +1560,7 @@ export default function App() {
         } else {
           let finalName = targetFull.split('\\').pop() ?? f.path;
           let finalPath = targetFull;
-          const exists = nodes.some((n) => n.path.toLowerCase() === targetFull.toLowerCase());
+          const exists = existingPathsSet.has(targetFull.toLowerCase());
 
           if (exists && opts.overwrite === 'skip') {
             processedBytes += f.data.length;
@@ -1545,7 +1575,8 @@ export default function App() {
             finalPath = joinWindowsPath(parentDir, finalName);
           }
 
-          upsertNode({
+          existingPathsSet.add(finalPath.toLowerCase());
+          extractedNodes.push({
             id: `vfs:${finalPath}`,
             name: finalName,
             path: finalPath,
@@ -1561,9 +1592,17 @@ export default function App() {
           });
         }
         processedBytes += f.data.length;
-        await new Promise((r) => setTimeout(r, 45));
+
+        // Yield gently to keep UI 100% responsive without arbitrary 45ms per-file lag
+        if (performance.now() - lastYieldAt > 16) {
+          lastYieldAt = performance.now();
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
 
+      if (extractedNodes.length > 0) {
+        upsertNodes(extractedNodes);
+      }
       setProgress(null);
 
       if (opts.downloadToDisk && files.length > 0) {
@@ -2612,7 +2651,7 @@ export default function App() {
 
   // Full Windows & WinRAR keyboard shortcuts
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+    keyHandlerRef.current = (e: KeyboardEvent) => {
       if (renamingKeyPath) return;
       if (modal.type !== 'none') return;
       const tag = (e.target as HTMLElement)?.tagName;
@@ -2716,9 +2755,13 @@ export default function App() {
         setContextMenu(null);
       }
     };
+  });
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
 
   // Classic 6-menu WinRAR menu bar definitions
   const menus: MenuDefinition[] = [

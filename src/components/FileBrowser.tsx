@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { ChevronDown, ChevronUp, Lock, Upload } from 'lucide-react';
 import { FileTypeIcon } from './FileTypeIcon';
 import { formatBytes, formatDateTime } from '../utils/formatters';
@@ -51,7 +51,7 @@ const COLUMNS: Array<{ id: SortColumn; label: string; width: string; align: 'lef
   { id: 'crc32', label: 'CRC / Checksum', width: 'minmax(132px, 0.8fr)', align: 'left' },
 ];
 
-export function FileBrowser({
+function FileBrowserComponent({
   rows,
   showParentRow,
   selectedIds,
@@ -347,3 +347,5 @@ export function FileBrowser({
     </div>
   );
 }
+
+export const FileBrowser = memo(FileBrowserComponent);

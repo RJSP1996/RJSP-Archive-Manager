@@ -314,7 +314,9 @@ export async function buildInitialWorkspace(): Promise<VfsNode[]> {
     makeFileNode(
       srcFolder,
       'changelog.md',
-      enc.encode(`# Changelog\n\n## ${APP_VERSION}\n- Downloadable Windows Build Kit (.zip) and automated build script (.bat)\n- Auto-acquires Node.js check, Electron runtime DLLs, and optional 7-Zip standalone codecs\n- Unified version tracking across program, build kit, and installer\n\n## 2.4.0\n- Shared web/desktop UI\n- Multi-resolution icon.ico\n- AES-256 archive locking\n`),
+      enc.encode(
+        `# Changelog\n\n## ${APP_VERSION}\n- Standalone compact operation window for context menu extract/compress/test without launching the full program window\n- Background-friendly CPU priority and multi-core thread tuning (prevents computer slowdowns)\n- Optimized batched directory browsing and real-time streaming progress\n- Complete self-contained Windows Build Kit v${APP_VERSION} with automated installer scripts\n\n## 1.3.0\n- Universal multi-format archive manager with shared Web UI & Windows desktop consistency\n- Bundled x64 compression engines (7-Zip 26.07, zstd 1.6.0, LZ4 1.12.0, XZ 5.8.5, Brotli 1.2.1)\n- AES-256 encryption, CRC32/CRC64/SHA-256 verification\n`
+      ),
       now - 3600000 * 5
     ),
     makeFileNode(
@@ -330,7 +332,7 @@ export async function buildInitialWorkspace(): Promise<VfsNode[]> {
     [
       {
         path: 'README.md',
-        data: enc.encode(`# RJSP Archive Manager v2.3\n\nPrevious release notes.\n`),
+        data: enc.encode(`# RJSP Archive Manager v1.3.0\n\nPrevious stable release bundle.\n`),
         modified: now - 86400000 * 14,
       },
       {
@@ -340,7 +342,7 @@ export async function buildInitialWorkspace(): Promise<VfsNode[]> {
             {
               appId: 'com.rjsp.archivemanager',
               productName: 'RJSP Archive Manager',
-              version: '2.3.0',
+              version: '1.3.0',
             },
             null,
             2
@@ -350,11 +352,11 @@ export async function buildInitialWorkspace(): Promise<VfsNode[]> {
       },
     ],
     {
-      name: 'RJSP_Release_v2.3.zip',
+      name: 'RJSP_Release_v1.3.0.zip',
       format: 'zip',
       compressionLevel: 5,
       method: 'Deflate',
-      comment: 'Previous v2.3 release archive (useful for Compare Archives tool).',
+      comment: 'Previous v1.3.0 release archive (useful for Compare Archives tool).',
       preservePaths: true,
       preserveTimestamps: true,
     }
@@ -363,7 +365,7 @@ export async function buildInitialWorkspace(): Promise<VfsNode[]> {
     makeFileNode('C:\\Users\\RJSP\\Downloads', dlArchive.filename, dlArchive.data, now - 86400000 * 14, {
       isArchive: true,
       archiveFormat: 'zip',
-      comment: 'Previous v2.3 release archive.',
+      comment: 'Previous v1.3.0 release archive.',
     })
   );
 

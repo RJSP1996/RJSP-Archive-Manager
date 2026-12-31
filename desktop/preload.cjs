@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('rjspDesktop', {
   isDesktop: true,
   platform: process.platform,
-  version: '1.3.0',
+  version: '1.4.0',
   minimize: () => ipcRenderer.send('rjsp:minimize'),
   maximize: () => ipcRenderer.send('rjsp:maximize'),
   close: () => ipcRenderer.send('rjsp:close'),
@@ -20,6 +20,10 @@ contextBridge.exposeInMainWorld('rjspDesktop', {
     ipcRenderer.on('rjsp:launch-intent', listener);
     return () => ipcRenderer.removeListener('rjsp:launch-intent', listener);
   },
+  getOperationIntent: () => ipcRenderer.invoke('rjsp:get-operation-intent'),
+  resizeOperationWindow: (arg1, arg2) =>
+    ipcRenderer.invoke('rjsp:resize-operation-window', arg1, arg2),
+  closeOperationWindow: () => ipcRenderer.invoke('rjsp:close-operation-window'),
   onNativeProgress: (cb) => {
     const listener = (_evt, payload) => cb(payload);
     ipcRenderer.on('rjsp:native-progress', listener);

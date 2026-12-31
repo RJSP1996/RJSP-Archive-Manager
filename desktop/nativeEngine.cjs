@@ -376,31 +376,68 @@ function parseZstdListOutput(stdout, archivePath, compressedBytes) {
   };
 }
 
-let activeNativeChildProcess = null;
+const OPERATION_ACTIONS = new Set([
+  'extract-here',
+  'extract-folder',
+  'extract-to',
+  'add',
+  'add-quick',
+  'add-quick-7z',
+  'test',
+]);
+
+function isOperationLaunchIntent(intent) {
+  if (!intent || typeof intent !== 'object' || !intent.action) return false;
+  return OPERATION_ACTIONS.has(intent.action);
+}
+
+function getOptimalCodecThreads() {
+  const cpus = os.cpus().length || 1;
+  // Reserve at least 1 hardware thread on quad-core+ systems so Windows OS, audio,
+  // and other applications stay fluid and responsive
+  return cpus >= 4 ? cpus - 1 : cpus;
+}
+
+function applyBackgroundFriendlyPriority(childProcess) {
+  if (!childProcess || typeof childProcess.pid !== 'number') return;
+  try {
+    if (os.constants?.priority?.PRIORITY_BELOW_NORMAL !== undefined) {
+      os.setPriority(childProcess.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
+    }
+  } catch {
+    // Ignore permissions/platform priority errors gracefully
+  }
+}
+
+const activeNativeProcesses = new Set();
 
 function cancelActiveNativeOp() {
-  if (activeNativeChildProcess) {
+  let anyKilled = false;
+  for (const cp of activeNativeProcesses) {
     try {
-      activeNativeChildProcess.kill('SIGKILL');
-      activeNativeChildProcess = null;
-      return true;
-    } catch {
-      return false;
-    }
+      cp.kill('SIGKILL');
+      anyKilled = true;
+    } catch {}
   }
-  return false;
+  activeNativeProcesses.clear();
+  return anyKilled;
 }
 
 function parse7zProgressLine(line) {
   if (!line || typeof line !== 'string') return null;
-  const match = line.match(/(\d{1,3})%\s*(?:-\s*(.*))?/);
-  if (!match) return null;
-  const pct = parseInt(match[1], 10);
-  if (Number.isNaN(pct)) return null;
-  return {
-    percent: Math.max(0, Math.min(100, pct)),
-    currentFile: (match[2] || '').trim(),
-  };
+  const regex = /(\d{1,3})%(?:\s*-\s*([^\r\n\b]*))?/g;
+  let match;
+  let latest = null;
+  while ((match = regex.exec(line)) !== null) {
+    const pct = parseInt(match[1], 10);
+    if (!Number.isNaN(pct)) {
+      latest = {
+        percent: Math.max(0, Math.min(100, pct)),
+        currentFile: (match[2] || '').trim(),
+      };
+    }
+  }
+  return latest;
 }
 
 function parseLaunchArgs(argv, statFn) {
@@ -487,39 +524,63 @@ async function runBinary(exePath, args, opts = {}) {
       shell: false,
       windowsHide: true,
     });
-    activeNativeChildProcess = cp;
+    activeNativeProcesses.add(cp);
+    applyBackgroundFriendlyPriority(cp);
 
     let stdout = '';
     let stderr = '';
+    let lastProgressMs = 0;
     let timedOut = false;
+    const MAX_OUTPUT_TAIL = 65536;
+
     const timer = setTimeout(() => {
       timedOut = true;
-      cp.kill('SIGKILL');
+      activeNativeProcesses.delete(cp);
+      try {
+        cp.kill('SIGKILL');
+      } catch {}
       reject(new Error(`Operation timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
     cp.stdout.on('data', (chunk) => {
       const text = chunk.toString();
-      stdout += text;
       if (onProgress) {
+        if (stdout.length > MAX_OUTPUT_TAIL) {
+          stdout = stdout.slice(-32768) + text;
+        } else {
+          stdout += text;
+        }
         const prog = parse7zProgressLine(text);
-        if (prog) onProgress(prog);
+        if (prog) {
+          const now = Date.now();
+          if (prog.percent === 100 || now - lastProgressMs >= 60) {
+            lastProgressMs = now;
+            onProgress(prog);
+          }
+        }
+      } else {
+        stdout += text;
       }
     });
 
     cp.stderr.on('data', (chunk) => {
-      stderr += chunk.toString();
+      const text = chunk.toString();
+      if (stderr.length > MAX_OUTPUT_TAIL) {
+        stderr = stderr.slice(-32768) + text;
+      } else {
+        stderr += text;
+      }
     });
 
     cp.on('error', (err) => {
       clearTimeout(timer);
-      if (activeNativeChildProcess === cp) activeNativeChildProcess = null;
+      activeNativeProcesses.delete(cp);
       reject(err);
     });
 
     cp.on('close', (code) => {
       clearTimeout(timer);
-      if (activeNativeChildProcess === cp) activeNativeChildProcess = null;
+      activeNativeProcesses.delete(cp);
       if (timedOut) return;
       if (code !== 0 && code !== null) {
         const err = new Error(`Command failed with exit code ${code}: ${stderr || stdout}`);
@@ -609,35 +670,44 @@ async function readDir(dirPath) {
   const target = validateFsPath(dirPath);
   const dirents = await fs.promises.readdir(target, { withFileTypes: true });
   const items = [];
+  const BATCH_SIZE = 32;
 
-  for (const dirent of dirents) {
-    const full = path.join(target, dirent.name);
-    let isDirectory = dirent.isDirectory();
-    let size = 0;
-    let modified = 0;
-    try {
-      const st = await fs.promises.stat(full);
-      isDirectory = st.isDirectory();
-      size = isDirectory ? 0 : st.size;
-      modified = st.mtimeMs;
-    } catch {
-      // Skip locked / unreadable Windows system files gracefully
-      continue;
+  for (let i = 0; i < dirents.length; i += BATCH_SIZE) {
+    const chunk = dirents.slice(i, i + BATCH_SIZE);
+    const resolvedChunk = await Promise.all(
+      chunk.map(async (dirent) => {
+        const full = path.join(target, dirent.name);
+        let isDirectory = dirent.isDirectory();
+        let size = 0;
+        let modified = 0;
+        try {
+          const st = await fs.promises.stat(full);
+          isDirectory = st.isDirectory();
+          size = isDirectory ? 0 : st.size;
+          modified = st.mtimeMs;
+        } catch {
+          return null;
+        }
+        const isArchive = !isDirectory && isArchiveFilename(dirent.name);
+        return {
+          id: `disk:${full}`,
+          name: dirent.name,
+          path: full,
+          parentPath: target,
+          isDirectory,
+          size,
+          packedSize: size,
+          type: getFileTypeLabel(dirent.name, isDirectory),
+          modified,
+          crc32: '',
+          isArchive,
+        };
+      })
+    );
+
+    for (const item of resolvedChunk) {
+      if (item) items.push(item);
     }
-    const isArchive = !isDirectory && isArchiveFilename(dirent.name);
-    items.push({
-      id: `disk:${full}`,
-      name: dirent.name,
-      path: full,
-      parentPath: target,
-      isDirectory,
-      size,
-      packedSize: size,
-      type: getFileTypeLabel(dirent.name, isDirectory),
-      modified,
-      crc32: '',
-      isArchive,
-    });
   }
 
   return items;
@@ -890,7 +960,8 @@ async function extractArchiveNative(codecs, opts) {
 
   if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
   const mode = opts.preserveFolders !== false ? 'x' : 'e';
-  const args = [mode, archivePath, `-o${destDir}`, '-sccUTF-8', '-bsp1'];
+  const threads = getOptimalCodecThreads();
+  const args = [mode, archivePath, `-o${destDir}`, '-sccUTF-8', '-bsp1', `-mmt=${threads}`];
   if (opts.overwrite === 'skip') args.push('-aos');
   else if (opts.overwrite === 'rename') args.push('-aou');
   else args.push('-y');
@@ -948,6 +1019,7 @@ async function extractEntryBytesNative(codecs, archivePath, entryPath, password)
 
 function build7zCreateArgs(format, destArchivePath, sourceNames, opts = {}) {
   const level = Math.min(9, Math.max(0, Number(opts.compressionLevel ?? 5)));
+  const threads = getOptimalCodecThreads();
   const fmtFlagMap = {
     '7z': '-t7z',
     zip: '-tzip',
@@ -956,7 +1028,7 @@ function build7zCreateArgs(format, destArchivePath, sourceNames, opts = {}) {
     bz2: '-tbzip2',
     xz: '-txz',
   };
-  const args = ['a', fmtFlagMap[format] || '-t7z', `-mx=${level}`, '-sccUTF-8', '-y'];
+  const args = ['a', fmtFlagMap[format] || '-t7z', `-mx=${level}`, `-mmt=${threads}`, '-sccUTF-8', '-y'];
   if (format === '7z' && opts.solid) {
     args.push('-ms=on');
   }
@@ -1717,10 +1789,12 @@ module.exports = {
   extractBufferNative,
   extractEntryBytesNative,
   getFileTypeLabel,
+  getOptimalCodecThreads,
   getWindowsContextMenuStatus,
   inspectArchiveNative,
   inspectBufferNative,
   isArchiveFilename,
+  isOperationLaunchIntent,
   listDrives,
   mergeVolumesNative,
   mkdir,

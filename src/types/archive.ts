@@ -314,6 +314,10 @@ export type DesktopBridge = {
   onMaximizeChange: (cb: (maximized: boolean) => void) => () => void;
   getLaunchIntent?: () => Promise<LaunchIntent | null>;
   onLaunchIntent?: (cb: (intent: LaunchIntent) => void) => () => void;
+  getOperationIntent?: () => Promise<LaunchIntent | null>;
+  onOperationIntent?: (cb: (intent: LaunchIntent) => void) => () => void;
+  resizeOperationWindow?: (opts: { width?: number; height?: number; awaitingAdd?: boolean }) => Promise<void>;
+  closeOperationWindow?: () => void;
   onNativeProgress?: (cb: (payload: NativeProgressPayload) => void) => () => void;
   cancelNativeOp?: () => Promise<boolean>;
   selectFolder: () => Promise<string | null>;

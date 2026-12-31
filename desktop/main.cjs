@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, screen, protocol, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, protocol, shell, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -217,28 +217,126 @@ function createMainWindow() {
   });
 }
 
-// Secure IPC window controls
-ipcMain.on('rjsp:minimize', () => mainWindow?.minimize());
-ipcMain.on('rjsp:maximize', () => {
-  if (!mainWindow) return;
-  if (mainWindow.isMaximized()) mainWindow.unmaximize();
-  else mainWindow.maximize();
-});
-ipcMain.on('rjsp:close', () => mainWindow?.close());
-ipcMain.handle('rjsp:is-maximized', () => Boolean(mainWindow?.isMaximized()));
+const operationWindows = new Map();
 
-ipcMain.handle('rjsp:select-folder', async () => {
-  if (!mainWindow) return null;
-  const res = await dialog.showOpenDialog(mainWindow, {
+function getOperationWindowDimensions(intent) {
+  if (!intent) return { width: 490, height: 268 };
+  if (intent.action === 'add') {
+    return { width: 600, height: 620 };
+  }
+  if (intent.action === 'extract-to') {
+    return { width: 540, height: 490 };
+  }
+  return { width: 490, height: 268 };
+}
+
+function createOperationWindow(intent) {
+  const iconPath = path.join(__dirname, 'assets', 'icon.ico');
+  const dim = getOperationWindowDimensions(intent);
+
+  const opWin = new BrowserWindow({
+    width: dim.width,
+    height: dim.height,
+    show: false,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    center: true,
+    backgroundColor: '#1e1f22',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    title: 'RJSP Archive Manager',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+
+  const winId = opWin.webContents.id;
+  operationWindows.set(winId, { window: opWin, intent });
+
+  const bundledDir = path.join(__dirname, 'web');
+  const distDir = path.join(__dirname, '..', 'dist');
+  const webRoot = fs.existsSync(path.join(bundledDir, 'index.html'))
+    ? bundledDir
+    : fs.existsSync(path.join(distDir, 'index.html'))
+      ? distDir
+      : null;
+
+  if (webRoot) {
+    opWin.loadURL('app://rjsp/index.html?mode=operation');
+  } else {
+    opWin.loadURL('http://localhost:3000?mode=operation');
+  }
+
+  opWin.once('ready-to-show', () => {
+    opWin.show();
+  });
+
+  opWin.on('closed', () => {
+    operationWindows.delete(winId);
+  });
+
+  return opWin;
+}
+
+// Secure IPC window controls (work for both mainWindow and standalone operation windows)
+ipcMain.on('rjsp:minimize', (evt) => {
+  const win = BrowserWindow.fromWebContents(evt.sender) || mainWindow;
+  win?.minimize();
+});
+
+ipcMain.on('rjsp:maximize', (evt) => {
+  const win = BrowserWindow.fromWebContents(evt.sender) || mainWindow;
+  if (!win) return;
+  if (win.isMaximized()) win.unmaximize();
+  else win.maximize();
+});
+
+ipcMain.on('rjsp:close', (evt) => {
+  const win = BrowserWindow.fromWebContents(evt.sender) || mainWindow;
+  win?.close();
+});
+
+ipcMain.handle('rjsp:is-maximized', (evt) => {
+  const win = BrowserWindow.fromWebContents(evt.sender) || mainWindow;
+  return Boolean(win?.isMaximized());
+});
+
+ipcMain.handle('rjsp:get-operation-intent', (evt) => {
+  const entry = operationWindows.get(evt.sender.id);
+  return entry ? entry.intent : null;
+});
+
+ipcMain.handle('rjsp:resize-operation-window', (evt, arg1, arg2) => {
+  const win = BrowserWindow.fromWebContents(evt.sender);
+  const width = typeof arg1 === 'object' && arg1 !== null ? Number(arg1.width) : Number(arg1);
+  const height = typeof arg1 === 'object' && arg1 !== null ? Number(arg1.height) : Number(arg2);
+  if (win && Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0) {
+    win.setContentSize(width, height, true);
+    win.center();
+  }
+});
+
+ipcMain.handle('rjsp:close-operation-window', (evt) => {
+  const win = BrowserWindow.fromWebContents(evt.sender);
+  win?.close();
+});
+
+ipcMain.handle('rjsp:select-folder', async (evt) => {
+  const parent = BrowserWindow.fromWebContents(evt.sender) || mainWindow;
+  const res = await dialog.showOpenDialog(parent, {
     title: 'Select Destination Folder',
     properties: ['openDirectory', 'createDirectory'],
   });
   return res.canceled ? null : res.filePaths[0] ?? null;
 });
 
-ipcMain.handle('rjsp:select-files', async () => {
-  if (!mainWindow) return [];
-  const res = await dialog.showOpenDialog(mainWindow, {
+ipcMain.handle('rjsp:select-files', async (evt) => {
+  const parent = BrowserWindow.fromWebContents(evt.sender) || mainWindow;
+  const res = await dialog.showOpenDialog(parent, {
     title: 'Select Files or Archives',
     properties: ['openFile', 'multiSelections'],
   });
@@ -289,19 +387,37 @@ ipcMain.handle('rjsp:cancel-native-op', () => nativeEngine.cancelActiveNativeOp(
 ipcMain.handle('rjsp:inspect-archive-native', (_evt, archivePath, password) =>
   nativeEngine.inspectArchiveNative(getCodecs(), archivePath, password)
 );
-ipcMain.handle('rjsp:extract-archive-native', (_evt, opts) =>
+ipcMain.handle('rjsp:extract-archive-native', (evt, opts) =>
   nativeEngine.extractArchiveNative(getCodecs(), {
     ...opts,
-    onProgress: (payload) => mainWindow?.webContents.send('rjsp:native-progress', payload),
+    onProgress: (payload) => {
+      try {
+        if (!evt.sender.isDestroyed()) {
+          evt.sender.send('rjsp:native-progress', payload);
+        }
+      } catch {}
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents !== evt.sender) {
+        mainWindow.webContents.send('rjsp:native-progress', payload);
+      }
+    },
   })
 );
 ipcMain.handle('rjsp:extract-entry-bytes-native', (_evt, archivePath, entryPath, password) =>
   nativeEngine.extractEntryBytesNative(getCodecs(), archivePath, entryPath, password)
 );
-ipcMain.handle('rjsp:create-archive-native', (_evt, opts) =>
+ipcMain.handle('rjsp:create-archive-native', (evt, opts) =>
   nativeEngine.createArchiveNative(getCodecs(), {
     ...opts,
-    onProgress: (payload) => mainWindow?.webContents.send('rjsp:native-progress', payload),
+    onProgress: (payload) => {
+      try {
+        if (!evt.sender.isDestroyed()) {
+          evt.sender.send('rjsp:native-progress', payload);
+        }
+      } catch {}
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents !== evt.sender) {
+        mainWindow.webContents.send('rjsp:native-progress', payload);
+      }
+    },
   })
 );
 ipcMain.handle('rjsp:split-archive-native', (_evt, opts) =>
@@ -351,16 +467,26 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', (_evt, commandLine) => {
+    const intent = nativeEngine.parseLaunchArgs(commandLine);
+    if (intent && nativeEngine.isOperationLaunchIntent(intent)) {
+      // Launch dedicated compact operation window directly without opening/focusing main window
+      createOperationWindow(intent);
+      return;
+    }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
-      const intent = nativeEngine.parseLaunchArgs(commandLine);
       if (intent) {
         mainWindow.webContents.send('rjsp:launch-intent', intent);
       }
+    } else if (intent) {
+      initialLaunchIntent = intent;
+      createMainWindow();
     }
   });
   app.whenReady().then(() => {
+    Menu.setApplicationMenu(null);
+
     const bundledDir = path.join(__dirname, 'web');
     const distDir = path.join(__dirname, '..', 'dist');
     const webRoot = fs.existsSync(path.join(bundledDir, 'index.html'))
@@ -385,14 +511,22 @@ if (!gotLock) {
         const data = await fs.promises.readFile(target);
         return new Response(data, {
           status: 200,
-          headers: { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' },
+          headers: {
+            'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+            ...(ext !== '.html' ? { 'Cache-Control': 'public, max-age=31536000, immutable' } : {}),
+          },
         });
       } catch {
         return new Response('Not found', { status: 404 });
       }
     });
 
-    createMainWindow();
+    if (initialLaunchIntent && nativeEngine.isOperationLaunchIntent(initialLaunchIntent)) {
+      // Context-menu compression/extraction/testing: open ONLY the compact operation window
+      createOperationWindow(initialLaunchIntent);
+    } else {
+      createMainWindow();
+    }
   });
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();

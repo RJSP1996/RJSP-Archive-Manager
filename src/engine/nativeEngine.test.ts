@@ -52,6 +52,8 @@ const nativeEngine = require('../../desktop/nativeEngine.cjs') as {
     folderVerbs: Array<{ key: string; label: string; command: string; separatorBefore?: boolean }>;
     backgroundVerbs: Array<{ key: string; label: string; command: string }>;
   };
+  isOperationLaunchIntent: (intent: { action?: string } | null | undefined) => boolean;
+  getOptimalCodecThreads: () => number;
   splitArchiveNative: (opts: {
     sourcePath: string;
     partBytes: number;
@@ -63,7 +65,7 @@ const nativeEngine = require('../../desktop/nativeEngine.cjs') as {
   }) => Promise<{ outputPath: string; filename: string; sizeBytes: number }>;
 };
 
-test('parse7zProgressLine parses 7z -bsp1 streaming progress tokens', () => {
+test('parse7zProgressLine parses 7z -bsp1 streaming progress tokens and picks latest in chunk', () => {
   assert.deepEqual(nativeEngine.parse7zProgressLine('  42% - assets/app.dll'), {
     percent: 42,
     currentFile: 'assets/app.dll',
@@ -72,7 +74,40 @@ test('parse7zProgressLine parses 7z -bsp1 streaming progress tokens', () => {
     percent: 100,
     currentFile: '',
   });
+  // Multi-token chunk: should pick the latest progress token so UI never lags behind
+  assert.deepEqual(
+    nativeEngine.parse7zProgressLine(' 15% - file1.txt\r 50% - file2.txt\r 95% - file3.txt'),
+    {
+      percent: 95,
+      currentFile: 'file3.txt',
+    }
+  );
   assert.equal(nativeEngine.parse7zProgressLine('Everything is Ok'), null);
+});
+
+test('isOperationLaunchIntent detects standalone operation intents without opening main window', () => {
+  assert.equal(nativeEngine.isOperationLaunchIntent({ action: 'extract-here' }), true);
+  assert.equal(nativeEngine.isOperationLaunchIntent({ action: 'extract-folder' }), true);
+  assert.equal(nativeEngine.isOperationLaunchIntent({ action: 'extract-to' }), true);
+  assert.equal(nativeEngine.isOperationLaunchIntent({ action: 'add' }), true);
+  assert.equal(nativeEngine.isOperationLaunchIntent({ action: 'add-quick' }), true);
+  assert.equal(nativeEngine.isOperationLaunchIntent({ action: 'add-quick-7z' }), true);
+  assert.equal(nativeEngine.isOperationLaunchIntent({ action: 'test' }), true);
+
+  assert.equal(nativeEngine.isOperationLaunchIntent({ action: 'open-archive' }), false);
+  assert.equal(nativeEngine.isOperationLaunchIntent({ action: 'open-folder' }), false);
+  assert.equal(nativeEngine.isOperationLaunchIntent(null), false);
+  assert.equal(nativeEngine.isOperationLaunchIntent(undefined), false);
+});
+
+test('getOptimalCodecThreads reserves hardware headroom to avoid computer freeze', () => {
+  const threads = nativeEngine.getOptimalCodecThreads();
+  const cpus = os.cpus().length || 1;
+  assert.ok(Number.isInteger(threads) && threads >= 1);
+  assert.ok(threads <= cpus);
+  if (cpus >= 4) {
+    assert.equal(threads, cpus - 1, 'Should reserve at least 1 core for Windows OS/user interface');
+  }
 });
 
 test('parseLaunchArgs handles Windows Explorer launch & context-menu flags cleanly', () => {
