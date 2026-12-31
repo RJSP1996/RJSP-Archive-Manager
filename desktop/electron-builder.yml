@@ -39,7 +39,6 @@ win:
       arch:
         - x64
   icon: assets/icon.ico
-  publisherName: RJSP (Rodney Jan S. Parian)
   artifactName: RJSP-Archive-Manager-Setup-${version}.${ext}
   requestedExecutionLevel: asInvoker
 

@@ -1,7 +1,35 @@
-const { app, BrowserWindow, ipcMain, dialog, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, screen, protocol } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+};
+
+// Register secure custom protocol so root-relative /assets/* and /icons/* resolve inside app.asar
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'app',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 // Ensure crisp Windows taskbar identity & single instance
 app.setAppUserModelId('com.rjsp.archivemanager');
@@ -152,12 +180,16 @@ function createMainWindow() {
   });
 
   // Load the EXACT same production web UI build used by the Web UI Preview
-  const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
-  const bundledIndex = path.join(__dirname, 'web', 'index.html');
-  if (fs.existsSync(distIndex)) {
-    mainWindow.loadFile(distIndex);
-  } else if (fs.existsSync(bundledIndex)) {
-    mainWindow.loadFile(bundledIndex);
+  const bundledDir = path.join(__dirname, 'web');
+  const distDir = path.join(__dirname, '..', 'dist');
+  const webRoot = fs.existsSync(path.join(bundledDir, 'index.html'))
+    ? bundledDir
+    : fs.existsSync(path.join(distDir, 'index.html'))
+      ? distDir
+      : null;
+
+  if (webRoot) {
+    mainWindow.loadURL('app://rjsp/index.html');
   } else {
     mainWindow.loadURL('http://localhost:3000');
   }
@@ -235,7 +267,40 @@ if (!gotLock) {
       mainWindow.focus();
     }
   });
-  app.whenReady().then(createMainWindow);
+  app.whenReady().then(() => {
+    const bundledDir = path.join(__dirname, 'web');
+    const distDir = path.join(__dirname, '..', 'dist');
+    const webRoot = fs.existsSync(path.join(bundledDir, 'index.html'))
+      ? bundledDir
+      : distDir;
+
+    protocol.handle('app', async (request) => {
+      try {
+        const reqUrl = new URL(request.url);
+        let relPath = decodeURIComponent(reqUrl.pathname || '/');
+        if (relPath === '/' || relPath === '') relPath = '/index.html';
+        const safeRel = path.normalize(relPath).replace(/^([/\\])+/, '');
+        let target = path.resolve(webRoot, safeRel);
+        const resolvedRoot = path.resolve(webRoot);
+        if (!target.startsWith(resolvedRoot + path.sep) && target !== resolvedRoot) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+          target = path.join(resolvedRoot, 'index.html');
+        }
+        const ext = path.extname(target).toLowerCase();
+        const data = await fs.promises.readFile(target);
+        return new Response(data, {
+          status: 200,
+          headers: { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' },
+        });
+      } catch {
+        return new Response('Not found', { status: 404 });
+      }
+    });
+
+    createMainWindow();
+  });
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
   });
