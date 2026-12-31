@@ -1,0 +1,16 @@
+Windows Registry Editor Version 5.00
+
+; Replace C:\Program Files\RJSP Archive Manager\RJSP Archive Manager.exe if installed elsewhere.
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager]
+@="Open with RJSP Archive Manager"
+"Icon"="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\",0"
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPAddToArchive]
+@="Add to Archive (RJSP)"
+"Icon"="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\",0"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPAddToArchive\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --add \"%1\""

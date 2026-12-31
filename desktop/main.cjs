@@ -1,0 +1,242 @@
+const { app, BrowserWindow, ipcMain, dialog, screen } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+// Ensure crisp Windows taskbar identity & single instance
+app.setAppUserModelId('com.rjsp.archivemanager');
+
+const STATE_FILE = () => path.join(app.getPath('userData'), 'window-state.json');
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
+
+function getWorkAreaForPoint(x, y, displays, primaryDisplay) {
+  if (typeof x === 'number' && typeof y === 'number') {
+    const match = displays.find((d) => {
+      const b = d.workArea;
+      return x >= b.x - 100 && x < b.x + b.width - 100 && y >= b.y - 40 && y < b.y + b.height - 80;
+    });
+    if (match) return match;
+  }
+  return primaryDisplay;
+}
+
+function computeAdaptiveWindowBounds(saved, displays, primaryDisplay) {
+  const targetDisplay = getWorkAreaForPoint(saved?.x, saved?.y, displays, primaryDisplay);
+  const wa = targetDisplay.workArea;
+
+  const minWidth = Math.min(820, Math.max(480, wa.width - 24));
+  const minHeight = Math.min(540, Math.max(360, wa.height - 24));
+
+  // First launch: proportional ~82% of the active monitor workArea (handles HD, FHD, 125-200% scaling, 2K, 4K)
+  const adaptiveWidth = clamp(Math.round(wa.width * 0.82), minWidth, Math.min(1840, wa.width));
+  const adaptiveHeight = clamp(Math.round(wa.height * 0.84), minHeight, Math.min(1140, wa.height));
+
+  const width = saved && Number(saved.width) > 0
+    ? clamp(Math.round(Number(saved.width)), minWidth, wa.width)
+    : adaptiveWidth;
+  const height = saved && Number(saved.height) > 0
+    ? clamp(Math.round(Number(saved.height)), minHeight, wa.height)
+    : adaptiveHeight;
+
+  const hasVisibleOrigin =
+    saved &&
+    typeof saved.x === 'number' &&
+    typeof saved.y === 'number' &&
+    displays.some((d) => {
+      const b = d.workArea;
+      return (
+        saved.x >= b.x - 80 &&
+        saved.x < b.x + b.width - 120 &&
+        saved.y >= b.y - 20 &&
+        saved.y < b.y + b.height - 80
+      );
+    });
+
+  const x = hasVisibleOrigin
+    ? clamp(Math.round(saved.x), wa.x, Math.max(wa.x, wa.x + wa.width - width))
+    : Math.round(wa.x + (wa.width - width) / 2);
+  const y = hasVisibleOrigin
+    ? clamp(Math.round(saved.y), wa.y, Math.max(wa.y, wa.y + wa.height - height))
+    : Math.round(wa.y + (wa.height - height) / 2);
+
+  return {
+    width,
+    height,
+    x,
+    y,
+    minWidth,
+    minHeight,
+    maximized: Boolean(saved?.maximized),
+  };
+}
+
+function loadWindowState() {
+  const displays = screen.getAllDisplays();
+  const primary = screen.getPrimaryDisplay();
+  try {
+    const raw = fs.readFileSync(STATE_FILE(), 'utf8');
+    const saved = JSON.parse(raw);
+    return computeAdaptiveWindowBounds(saved, displays, primary);
+  } catch {
+    return computeAdaptiveWindowBounds(null, displays, primary);
+  }
+}
+
+function ensureWindowOnVisibleDisplay(win) {
+  if (!win || win.isDestroyed() || win.isMaximized()) return;
+  const bounds = win.getBounds();
+  const display = screen.getDisplayMatching(bounds) || screen.getPrimaryDisplay();
+  const wa = display.workArea;
+
+  const minWidth = Math.min(820, Math.max(480, wa.width - 24));
+  const minHeight = Math.min(540, Math.max(360, wa.height - 24));
+  win.setMinimumSize(minWidth, minHeight);
+
+  const nextWidth = clamp(bounds.width, minWidth, wa.width);
+  const nextHeight = clamp(bounds.height, minHeight, wa.height);
+  const nextX = clamp(bounds.x, wa.x, Math.max(wa.x, wa.x + wa.width - nextWidth));
+  const nextY = clamp(bounds.y, wa.y, Math.max(wa.y, wa.y + wa.height - nextHeight));
+
+  if (
+    nextX !== bounds.x ||
+    nextY !== bounds.y ||
+    nextWidth !== bounds.width ||
+    nextHeight !== bounds.height
+  ) {
+    win.setBounds({ x: nextX, y: nextY, width: nextWidth, height: nextHeight });
+  }
+}
+
+function saveWindowState(win) {
+  try {
+    const isMaximized = win.isMaximized();
+    const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
+    fs.writeFileSync(
+      STATE_FILE(),
+      JSON.stringify({ ...bounds, maximized: isMaximized }, null, 2),
+      'utf8'
+    );
+  } catch {
+    // Ignore write failures
+  }
+}
+
+let mainWindow = null;
+
+function createMainWindow() {
+  const state = loadWindowState();
+  const iconPath = path.join(__dirname, 'assets', 'icon.ico');
+
+  mainWindow = new BrowserWindow({
+    width: state.width,
+    height: state.height,
+    x: state.x,
+    y: state.y,
+    minWidth: state.minWidth,
+    minHeight: state.minHeight,
+    show: false,
+    frame: false,
+    backgroundColor: '#1e1f22',
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    title: 'RJSP Archive Manager',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+
+  // Load the EXACT same production web UI build used by the Web UI Preview
+  const distIndex = path.join(__dirname, '..', 'dist', 'index.html');
+  const bundledIndex = path.join(__dirname, 'web', 'index.html');
+  if (fs.existsSync(distIndex)) {
+    mainWindow.loadFile(distIndex);
+  } else if (fs.existsSync(bundledIndex)) {
+    mainWindow.loadFile(bundledIndex);
+  } else {
+    mainWindow.loadURL('http://localhost:3000');
+  }
+
+  const handleDisplayChange = () => ensureWindowOnVisibleDisplay(mainWindow);
+  screen.on('display-metrics-changed', handleDisplayChange);
+  screen.on('display-removed', handleDisplayChange);
+
+  mainWindow.once('ready-to-show', () => {
+    ensureWindowOnVisibleDisplay(mainWindow);
+    if (state.maximized) mainWindow.maximize();
+    mainWindow.show();
+  });
+
+  mainWindow.on('maximize', () => mainWindow.webContents.send('rjsp:maximize-changed', true));
+  mainWindow.on('unmaximize', () => mainWindow.webContents.send('rjsp:maximize-changed', false));
+  mainWindow.on('close', () => saveWindowState(mainWindow));
+  mainWindow.on('closed', () => {
+    screen.removeListener('display-metrics-changed', handleDisplayChange);
+    screen.removeListener('display-removed', handleDisplayChange);
+    mainWindow = null;
+  });
+}
+
+// Secure IPC window controls
+ipcMain.on('rjsp:minimize', () => mainWindow?.minimize());
+ipcMain.on('rjsp:maximize', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize();
+  else mainWindow.maximize();
+});
+ipcMain.on('rjsp:close', () => mainWindow?.close());
+ipcMain.handle('rjsp:is-maximized', () => Boolean(mainWindow?.isMaximized()));
+
+ipcMain.handle('rjsp:select-folder', async () => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select Destination Folder',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  return res.canceled ? null : res.filePaths[0] ?? null;
+});
+
+ipcMain.handle('rjsp:select-files', async () => {
+  if (!mainWindow) return [];
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select Files or Archives',
+    properties: ['openFile', 'multiSelections'],
+  });
+  return res.canceled ? [] : res.filePaths;
+});
+
+ipcMain.handle('rjsp:system-info', () => {
+  const activeDisplay =
+    mainWindow && !mainWindow.isDestroyed()
+      ? screen.getDisplayMatching(mainWindow.getBounds())
+      : screen.getPrimaryDisplay();
+  return {
+    hostname: os.hostname(),
+    platform: process.platform,
+    arch: process.arch,
+    appPath: app.getAppPath(),
+    scaleFactor: activeDisplay.scaleFactor,
+    workArea: activeDisplay.workArea,
+  };
+});
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+  app.whenReady().then(createMainWindow);
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+}

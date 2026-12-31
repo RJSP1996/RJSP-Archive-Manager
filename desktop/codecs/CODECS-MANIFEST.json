@@ -1,0 +1,114 @@
+{
+  "engines": [
+    {
+      "name": "7-Zip (Full + Standalone)",
+      "version": "26.07",
+      "license": "LGPL-2.1 + unRAR restriction",
+      "files": [
+        "7z.exe",
+        "7z.dll",
+        "7za.exe",
+        "7za.dll",
+        "7zxa.dll"
+      ],
+      "source": "https://github.com/ip7z/7zip/releases/tag/26.07"
+    },
+    {
+      "name": "Zstandard (zstd)",
+      "version": "1.6.0",
+      "license": "BSD-3-Clause",
+      "files": [
+        "zstd.exe",
+        "libzstd.dll"
+      ],
+      "source": "https://github.com/meta/zstd/releases/tag/v1.6.0"
+    },
+    {
+      "name": "LZ4",
+      "version": "1.12.0",
+      "license": "BSD-2-Clause",
+      "files": [
+        "lz4.exe",
+        "liblz4.dll"
+      ],
+      "source": "https://github.com/lz4/lz4/releases/tag/v1.12.0"
+    },
+    {
+      "name": "XZ Utils / LZMA",
+      "version": "5.8.5",
+      "license": "0BSD / Public Domain / GPL",
+      "files": [
+        "xz.exe",
+        "liblzma.dll"
+      ],
+      "source": "https://github.com/tukaani-project/xz/releases/tag/v5.8.5"
+    },
+    {
+      "name": "Google Brotli",
+      "version": "1.2.1",
+      "license": "MIT",
+      "files": [
+        "brotli.exe"
+      ],
+      "source": "https://github.com/google/brotli/releases/tag/v1.2.1"
+    }
+  ],
+  "binaries": [
+    {
+      "filename": "7z.dll",
+      "sizeBytes": 1903104,
+      "sha256": "AA5C209FE2EB088DC13532FA81B0C8E5D3837343A67688C9E5FF00B640E130D2"
+    },
+    {
+      "filename": "7z.exe",
+      "sizeBytes": 576000,
+      "sha256": "BB01856D2733130C4AB11C24B102963F18C55D8DA331CBA117E2B46255F6D99F"
+    },
+    {
+      "filename": "7za.dll",
+      "sizeBytes": 416256,
+      "sha256": "8B7A3456388775CE76E848E4C98B00A0FE63174FEAB7C513E6D21707475113FA"
+    },
+    {
+      "filename": "7za.exe",
+      "sizeBytes": 1332224,
+      "sha256": "B23235958AA072E60E5D380C0F5BD695541DD9F22B822F7B4D33D4B290BA19CD"
+    },
+    {
+      "filename": "7zxa.dll",
+      "sizeBytes": 218112,
+      "sha256": "C9F6284019D9E2A8BC8B7B66281ADD581318893C25A311B4FF4099E8A9E47C47"
+    },
+    {
+      "filename": "brotli.exe",
+      "sizeBytes": 881152,
+      "sha256": "3A4DC67822E9BD5182B31180F762F014540408ADEB8A149939649B5AF1C0408C"
+    },
+    {
+      "filename": "liblzma.dll",
+      "sizeBytes": 188430,
+      "sha256": "C589D4F727583E21707741A0278C78F57C9DF32797F1C8320FF97D31E753D4CC"
+    },
+    {
+      "filename": "libzstd.dll",
+      "sizeBytes": 980290,
+      "sha256": "B6B5DDE0F586616B7962EA53E47473E90F22EC800C991B23357593E9410059E0"
+    },
+    {
+      "filename": "lz4.exe",
+      "sizeBytes": 531594,
+      "sha256": "3B0D022453C2B53AF5DB6A3D7E4B23E4137C17996B19761B14CF4445F577A3EF"
+    },
+    {
+      "filename": "xz.exe",
+      "sizeBytes": 275470,
+      "sha256": "A12A6D835F7A6BADC2D67969592FB195B4FCA123D727EBA596CE89C3A09E1E2F"
+    },
+    {
+      "filename": "zstd.exe",
+      "sizeBytes": 1548299,
+      "sha256": "9BCB7C177AEAC2CAC5855683281AF2DAD59485BB45A43BEA1E7716684AE2B408"
+    }
+  ],
+  "totalBinaryBytes": 8850931
+}

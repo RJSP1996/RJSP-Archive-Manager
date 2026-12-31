@@ -1,0 +1,6 @@
+{
+  "name": "RJSP Archive Manager",
+  "description": "WinRAR-style universal archive manager for Windows with multi-format browsing, creation, extraction, AES-256 encryption, checksum verification, and desktop build kit. Made by RJSP (Rodney Jan S. Parian).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

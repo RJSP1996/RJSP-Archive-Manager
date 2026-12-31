@@ -1,0 +1,99 @@
+appId: com.rjsp.archivemanager
+productName: RJSP Archive Manager
+copyright: Copyright © 2026 RJSP (Rodney Jan S. Parian)
+
+directories:
+  output: ../release
+  buildResources: assets
+
+files:
+  - main.cjs
+  - preload.cjs
+  - assets/**/*
+  - from: ../dist
+    to: web
+    filter:
+      - "**/*"
+      - "!downloads/**/*"
+
+extraResources:
+  - from: assets/icon.ico
+    to: icon.ico
+  - from: assets/icon.png
+    to: icon.png
+  - from: codecs
+    to: codecs
+    filter:
+      - "**/*"
+  - from: reg
+    to: reg
+    filter:
+      - "**/*"
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: assets/icon.ico
+  publisherName: RJSP (Rodney Jan S. Parian)
+  artifactName: RJSP-Archive-Manager-Setup-${version}.${ext}
+  requestedExecutionLevel: asInvoker
+
+fileAssociations:
+  - ext: zip
+    name: ZIP Archive
+    description: ZIP Compressed Archive
+    icon: assets/icon.ico
+    role: Editor
+  - ext: zipx
+    name: ZIPX Archive
+    description: Extended ZIP Archive
+    icon: assets/icon.ico
+    role: Editor
+  - ext: rar
+    name: RAR Archive
+    description: RAR Compressed Archive
+    icon: assets/icon.ico
+    role: Viewer
+  - ext: 7z
+    name: 7-Zip Archive
+    description: 7-Zip Compressed Archive
+    icon: assets/icon.ico
+    role: Editor
+  - ext: tar
+    name: TAR Archive
+    description: Tape Archive
+    icon: assets/icon.ico
+    role: Editor
+  - ext: gz
+    name: GZIP Archive
+    description: GZIP Compressed File
+    icon: assets/icon.ico
+    role: Editor
+  - ext: tgz
+    name: TGZ Archive
+    description: GZIP-Compressed TAR Archive
+    icon: assets/icon.ico
+    role: Editor
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: RJSP Archive Manager
+  installerIcon: assets/icon.ico
+  uninstallerIcon: assets/icon.ico
+  installerHeaderIcon: assets/icon.ico
+  uninstallDisplayName: RJSP Archive Manager
+  deleteAppDataOnUninstall: false
+  artifactName: RJSP-Archive-Manager-Setup-${version}.${ext}
+  include: nsis/installer.nsh
+
+portable:
+  artifactName: RJSP-Archive-Manager-Portable-${version}.${ext}
