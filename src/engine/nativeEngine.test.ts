@@ -53,6 +53,10 @@ const nativeEngine = require('../../desktop/nativeEngine.cjs') as {
     backgroundVerbs: Array<{ key: string; label: string; command: string }>;
   };
   isOperationLaunchIntent: (intent: { action?: string } | null | undefined) => boolean;
+  mergeOperationIntents: <T extends { action: string; targetPath: string; targets: string[]; format?: 'zip' | '7z' }>(
+    existing: T | null | undefined,
+    incoming: T | null | undefined
+  ) => T | null;
   getOptimalCodecThreads: () => number;
   splitArchiveNative: (opts: {
     sourcePath: string;
@@ -105,9 +109,42 @@ test('getOptimalCodecThreads reserves hardware headroom to avoid computer freeze
   const cpus = os.cpus().length || 1;
   assert.ok(Number.isInteger(threads) && threads >= 1);
   assert.ok(threads <= cpus);
-  if (cpus >= 4) {
+  if (cpus >= 8) {
+    assert.equal(threads, Math.max(4, cpus - 2), 'Should reserve 2 cores on 8+ thread CPUs');
+  } else if (cpus >= 4) {
     assert.equal(threads, cpus - 1, 'Should reserve at least 1 core for Windows OS/user interface');
   }
+});
+
+test('mergeOperationIntents coalesces multi-select Explorer context-menu launches cleanly', () => {
+  const first = {
+    action: 'add-quick' as const,
+    format: 'zip' as const,
+    targetPath: 'D:\\Docs\\a.txt',
+    targets: ['D:\\Docs\\a.txt'],
+  };
+  const second = {
+    action: 'add-quick' as const,
+    format: 'zip' as const,
+    targetPath: 'D:\\Docs\\b.txt',
+    targets: ['D:\\Docs\\b.txt'],
+  };
+  const duplicate = {
+    action: 'add-quick' as const,
+    format: 'zip' as const,
+    targetPath: 'D:\\Docs\\a.txt',
+    targets: ['D:\\Docs\\a.txt'],
+  };
+  const merged = nativeEngine.mergeOperationIntents(
+    nativeEngine.mergeOperationIntents(first, second),
+    duplicate
+  );
+  assert.deepEqual(merged, {
+    action: 'add-quick',
+    format: 'zip',
+    targetPath: 'D:\\Docs\\a.txt',
+    targets: ['D:\\Docs\\a.txt', 'D:\\Docs\\b.txt'],
+  });
 });
 
 test('parseLaunchArgs handles Windows Explorer launch & context-menu flags cleanly', () => {

@@ -1,8 +1,12 @@
-import { memo, useEffect, useRef } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Lock, Upload } from 'lucide-react';
 import { FileTypeIcon } from './FileTypeIcon';
 import { formatBytes, formatDateTime } from '../utils/formatters';
 import type { SortColumn, SortDirection } from '../types/archive';
+
+const ROW_HEIGHT = 31;
+const VIRTUAL_OVERSCAN = 12;
+const VIRTUAL_THRESHOLD = 150;
 
 export interface BrowserRowItem {
   id: string;
@@ -76,7 +80,51 @@ function FileBrowserComponent({
 }: FileBrowserProps) {
   const anchorRef = useRef<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
   const gridTemplate = COLUMNS.map((c) => c.width).join(' ');
+
+  // Measure viewport height once and on resize for smooth row windowing
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    setViewportHeight(el.clientHeight || 600);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const h = entries[0]?.contentRect.height;
+      if (h && h > 0) setViewportHeight(h);
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
+  // Clamp scroll offset when navigating into a shorter directory
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, rows.length * ROW_HEIGHT + 64 - el.clientHeight);
+    if (el.scrollTop > maxScroll) {
+      el.scrollTop = 0;
+      setScrollTop(0);
+    }
+  }, [rows.length]);
+
+  const handleScroll = () => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      if (scrollContainerRef.current) {
+        setScrollTop(scrollContainerRef.current.scrollTop);
+      }
+    });
+  };
 
   // Focus and select filename stem (preserving extension) when inline rename starts
   useEffect(() => {
@@ -127,6 +175,20 @@ function FileBrowserComponent({
     onSelect(new Set([row.id]), row.id);
   };
 
+  const shouldVirtualize = rows.length > VIRTUAL_THRESHOLD && !renamingKeyPath;
+  const headerOffset = 32 + (showParentRow ? 30 : 0);
+  const effectiveScroll = Math.max(0, scrollTop - headerOffset);
+  const startIdx = shouldVirtualize
+    ? Math.min(rows.length, Math.max(0, Math.floor(effectiveScroll / ROW_HEIGHT) - VIRTUAL_OVERSCAN))
+    : 0;
+  const visibleCount = shouldVirtualize
+    ? Math.ceil(viewportHeight / ROW_HEIGHT) + VIRTUAL_OVERSCAN * 2
+    : rows.length;
+  const endIdx = shouldVirtualize ? Math.min(rows.length, startIdx + visibleCount) : rows.length;
+  const visibleRows = shouldVirtualize ? rows.slice(startIdx, endIdx) : rows;
+  const topPad = shouldVirtualize ? startIdx * ROW_HEIGHT : 0;
+  const bottomPad = shouldVirtualize ? Math.max(0, (rows.length - endIdx) * ROW_HEIGHT) : 0;
+
   return (
     <div
       className="relative flex-1 flex flex-col min-w-0 min-h-0 bg-[var(--bg-window)] overflow-hidden select-none"
@@ -153,7 +215,11 @@ function FileBrowserComponent({
       }}
     >
       {/* Horizontally scrollable grid wrapper */}
-      <div className="flex-1 overflow-auto min-h-0">
+      <div
+        ref={scrollContainerRef}
+        onScroll={rows.length > VIRTUAL_THRESHOLD ? handleScroll : undefined}
+        className="flex-1 overflow-auto min-h-0"
+      >
         <div className="min-w-[778px]">
           {/* Column headers */}
           <div
@@ -217,12 +283,14 @@ function FileBrowserComponent({
               </div>
             )}
 
-            {rows.map((row, idx) => {
+            {topPad > 0 && <div aria-hidden="true" style={{ height: topPad }} />}
+
+            {visibleRows.map((row, idx) => {
               const isSelected = selectedIds.has(row.id);
               const isRenaming = renamingKeyPath === row.keyPath;
               return (
                 <div
-                  key={row.id || `${row.keyPath}-${idx}`}
+                  key={row.id || `${row.keyPath}-${startIdx + idx}`}
                   role="listitem"
                   aria-selected={isSelected}
                   tabIndex={0}
@@ -313,6 +381,8 @@ function FileBrowserComponent({
                 </div>
               );
             })}
+
+            {bottomPad > 0 && <div aria-hidden="true" style={{ height: bottomPad }} />}
 
             {rows.length === 0 && (
               <div className="flex flex-col items-center justify-center py-20 px-6 text-center">

@@ -391,10 +391,26 @@ function isOperationLaunchIntent(intent) {
   return OPERATION_ACTIONS.has(intent.action);
 }
 
+function mergeOperationIntents(existing, incoming) {
+  if (!existing) return incoming || null;
+  if (!incoming) return existing;
+  const merged = Array.from(
+    new Set([
+      ...(Array.isArray(existing.targets) && existing.targets.length ? existing.targets : [existing.targetPath]),
+      ...(Array.isArray(incoming.targets) && incoming.targets.length ? incoming.targets : [incoming.targetPath]),
+    ].filter(Boolean))
+  );
+  return {
+    ...existing,
+    targetPath: existing.targetPath || merged[0],
+    targets: merged,
+  };
+}
+
 function getOptimalCodecThreads() {
   const cpus = os.cpus().length || 1;
-  // Reserve at least 1 hardware thread on quad-core+ systems so Windows OS, audio,
-  // and other applications stay fluid and responsive
+  // Reserve headroom so Windows OS, audio, browsers, and foreground apps stay fluid
+  if (cpus >= 8) return Math.max(4, cpus - 2);
   return cpus >= 4 ? cpus - 1 : cpus;
 }
 
@@ -531,22 +547,26 @@ async function runBinary(exePath, args, opts = {}) {
     let stderr = '';
     let lastProgressMs = 0;
     let timedOut = false;
-    const MAX_OUTPUT_TAIL = 65536;
+    const MAX_OUTPUT_TAIL = onProgress ? 8192 : 65536;
+    const SLICE_KEEP = onProgress ? 4096 : 32768;
 
-    const timer = setTimeout(() => {
-      timedOut = true;
-      activeNativeProcesses.delete(cp);
-      try {
-        cp.kill('SIGKILL');
-      } catch {}
-      reject(new Error(`Operation timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            activeNativeProcesses.delete(cp);
+            try {
+              cp.kill('SIGKILL');
+            } catch {}
+            reject(new Error(`Operation timed out after ${timeoutMs}ms`));
+          }, timeoutMs)
+        : null;
 
     cp.stdout.on('data', (chunk) => {
       const text = chunk.toString();
       if (onProgress) {
         if (stdout.length > MAX_OUTPUT_TAIL) {
-          stdout = stdout.slice(-32768) + text;
+          stdout = stdout.slice(-SLICE_KEEP) + text;
         } else {
           stdout += text;
         }
@@ -566,20 +586,20 @@ async function runBinary(exePath, args, opts = {}) {
     cp.stderr.on('data', (chunk) => {
       const text = chunk.toString();
       if (stderr.length > MAX_OUTPUT_TAIL) {
-        stderr = stderr.slice(-32768) + text;
+        stderr = stderr.slice(-SLICE_KEEP) + text;
       } else {
         stderr += text;
       }
     });
 
     cp.on('error', (err) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       activeNativeProcesses.delete(cp);
       reject(err);
     });
 
     cp.on('close', (code) => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       activeNativeProcesses.delete(cp);
       if (timedOut) return;
       if (code !== 0 && code !== null) {
@@ -670,7 +690,7 @@ async function readDir(dirPath) {
   const target = validateFsPath(dirPath);
   const dirents = await fs.promises.readdir(target, { withFileTypes: true });
   const items = [];
-  const BATCH_SIZE = 32;
+  const BATCH_SIZE = 64;
 
   for (let i = 0; i < dirents.length; i += BATCH_SIZE) {
     const chunk = dirents.slice(i, i + BATCH_SIZE);
@@ -916,6 +936,12 @@ async function extractArchiveNative(codecs, opts) {
   await fs.promises.mkdir(destDir, { recursive: true });
   const fmt = detectFormatIdFromPath(archivePath);
 
+  const emitProgress = (percent, currentFile) => {
+    if (opts.onProgress) {
+      opts.onProgress({ stage: 'extract', percent, currentFile });
+    }
+  };
+
   if (fmt === 'zst' || fmt === 'tzst') {
     if (!codecs.zstd) throw new Error('Bundled zstd.exe codec not found.');
     const base = path.basename(archivePath);
@@ -923,14 +949,27 @@ async function extractArchiveNative(codecs, opts) {
       const tmp = await makeTempDir('rjsp-tzst-');
       try {
         const tmpTar = path.join(tmp, 'payload.tar');
-        await runBinary(codecs.zstd, ['-d', '-f', archivePath, '-o', tmpTar]);
-        await runBinary(codecs.sevenZip, [
-          opts.preserveFolders ? 'x' : 'e',
-          tmpTar,
-          `-o${destDir}`,
-          '-y',
-          '-sccUTF-8',
-        ]);
+        emitProgress(10, `Decompressing ${base}`);
+        await runBinary(codecs.zstd, ['-d', '-f', archivePath, '-o', tmpTar], { timeoutMs: 0 });
+        emitProgress(45, 'Unpacking TAR contents');
+        await runBinary(
+          codecs.sevenZip,
+          [
+            opts.preserveFolders ? 'x' : 'e',
+            tmpTar,
+            `-o${destDir}`,
+            '-y',
+            '-sccUTF-8',
+            '-bso0',
+            '-bsp1',
+          ],
+          {
+            timeoutMs: 0,
+            onProgress: opts.onProgress
+              ? (p) => emitProgress(45 + Math.round(p.percent * 0.55), p.currentFile || base)
+              : undefined,
+          }
+        );
       } finally {
         await fs.promises.rm(tmp, { recursive: true, force: true });
       }
@@ -938,7 +977,9 @@ async function extractArchiveNative(codecs, opts) {
     }
     const outName = base.replace(/\.zst$/i, '') || 'extracted.bin';
     const outPath = path.join(destDir, outName);
-    await runBinary(codecs.zstd, ['-d', '-f', archivePath, '-o', outPath]);
+    emitProgress(20, outName);
+    await runBinary(codecs.zstd, ['-d', '-f', archivePath, '-o', outPath], { timeoutMs: 0 });
+    emitProgress(100, outName);
     return { destDir, engine: 'zstd.exe' };
   }
 
@@ -946,7 +987,9 @@ async function extractArchiveNative(codecs, opts) {
     if (!codecs.lz4) throw new Error('Bundled lz4.exe codec not found.');
     const outName = path.basename(archivePath).replace(/\.lz4$/i, '') || 'extracted.bin';
     const outPath = path.join(destDir, outName);
-    await runBinary(codecs.lz4, ['-d', '-f', archivePath, outPath]);
+    emitProgress(20, outName);
+    await runBinary(codecs.lz4, ['-d', '-f', archivePath, outPath], { timeoutMs: 0 });
+    emitProgress(100, outName);
     return { destDir, engine: 'lz4.exe' };
   }
 
@@ -954,14 +997,16 @@ async function extractArchiveNative(codecs, opts) {
     if (!codecs.brotli) throw new Error('Bundled brotli.exe codec not found.');
     const outName = path.basename(archivePath).replace(/\.br$/i, '') || 'extracted.bin';
     const outPath = path.join(destDir, outName);
-    await runBinary(codecs.brotli, ['-d', '-f', archivePath, '-o', outPath]);
+    emitProgress(20, outName);
+    await runBinary(codecs.brotli, ['-d', '-f', archivePath, '-o', outPath], { timeoutMs: 0 });
+    emitProgress(100, outName);
     return { destDir, engine: 'brotli.exe' };
   }
 
   if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
   const mode = opts.preserveFolders !== false ? 'x' : 'e';
   const threads = getOptimalCodecThreads();
-  const args = [mode, archivePath, `-o${destDir}`, '-sccUTF-8', '-bsp1', `-mmt=${threads}`];
+  const args = [mode, archivePath, `-o${destDir}`, '-sccUTF-8', '-bso0', '-bsp1', `-mmt=${threads}`];
   if (opts.overwrite === 'skip') args.push('-aos');
   else if (opts.overwrite === 'rename') args.push('-aou');
   else args.push('-y');
@@ -976,6 +1021,7 @@ async function extractArchiveNative(codecs, opts) {
 
   try {
     await runBinary(codecs.sevenZip, args, {
+      timeoutMs: 0,
       onProgress: opts.onProgress ? (p) => opts.onProgress({ stage: 'extract', ...p }) : undefined,
     });
     return { destDir, engine: path.basename(codecs.sevenZip) };
@@ -1028,7 +1074,7 @@ function build7zCreateArgs(format, destArchivePath, sourceNames, opts = {}) {
     bz2: '-tbzip2',
     xz: '-txz',
   };
-  const args = ['a', fmtFlagMap[format] || '-t7z', `-mx=${level}`, `-mmt=${threads}`, '-sccUTF-8', '-y'];
+  const args = ['a', fmtFlagMap[format] || '-t7z', `-mx=${level}`, `-mmt=${threads}`, '-sccUTF-8', '-bso0', '-bsp1', '-y'];
   if (format === '7z' && opts.solid) {
     args.push('-ms=on');
   }
@@ -1050,6 +1096,13 @@ async function createArchiveNative(codecs, opts) {
   if (sourcePaths.length === 0) throw new Error('Select at least one file or folder.');
   const format = String(opts.format || detectFormatIdFromPath(destArchivePath)).toLowerCase();
   const level = Math.min(9, Math.max(0, Number(opts.compressionLevel ?? 5)));
+  const threads = getOptimalCodecThreads();
+  const outLabel = path.basename(destArchivePath);
+  const emitProgress = (percent, currentFile) => {
+    if (opts.onProgress) {
+      opts.onProgress({ stage: 'create', percent, currentFile });
+    }
+  };
 
   await fs.promises.mkdir(path.dirname(destArchivePath), { recursive: true });
   if (fs.existsSync(destArchivePath)) {
@@ -1067,17 +1120,37 @@ async function createArchiveNative(codecs, opts) {
     const tmp = await makeTempDir('rjsp-tar-');
     try {
       const tmpTar = path.join(tmp, 'bundle.tar');
-      await runBinary(codecs.sevenZip, ['a', '-ttar', '-sccUTF-8', '-y', tmpTar, ...relSources], {
-        cwd: commonCwd,
-      });
+      emitProgress(5, 'Packing TAR container');
+      await runBinary(
+        codecs.sevenZip,
+        ['a', '-ttar', '-sccUTF-8', '-bso0', '-bsp1', '-y', tmpTar, ...relSources],
+        {
+          cwd: commonCwd,
+          timeoutMs: 0,
+          onProgress: opts.onProgress
+            ? (p) => emitProgress(Math.round(p.percent * 0.45), p.currentFile || 'Packing TAR container')
+            : undefined,
+        }
+      );
       if (format === 'tzst') {
         if (!codecs.zstd) throw new Error('Bundled zstd.exe codec not found.');
-        await runBinary(codecs.zstd, [`-${Math.max(1, level * 2)}`, '-f', tmpTar, '-o', destArchivePath]);
+        emitProgress(55, `Zstandard compressing ${outLabel}`);
+        await runBinary(
+          codecs.zstd,
+          [`-${Math.max(1, level * 2)}`, `-T${threads}`, '-f', tmpTar, '-o', destArchivePath],
+          { timeoutMs: 0 }
+        );
+        emitProgress(100, outLabel);
         return { destArchivePath, engine: '7z.exe + zstd.exe' };
       }
       const secondFmt = format === 'tgz' ? 'gz' : format === 'tbz2' ? 'bz2' : 'xz';
       const args = build7zCreateArgs(secondFmt, destArchivePath, [tmpTar], { compressionLevel: level });
-      await runBinary(codecs.sevenZip, args);
+      await runBinary(codecs.sevenZip, args, {
+        timeoutMs: 0,
+        onProgress: opts.onProgress
+          ? (p) => emitProgress(45 + Math.round(p.percent * 0.55), outLabel)
+          : undefined,
+      });
       return { destArchivePath, engine: path.basename(codecs.sevenZip) };
     } finally {
       await fs.promises.rm(tmp, { recursive: true, force: true });
@@ -1089,21 +1162,32 @@ async function createArchiveNative(codecs, opts) {
     if (fs.statSync(firstFile).isDirectory()) {
       throw new Error(`.${format} compresses a single file. Choose .tar.zst (TZST) or .7z for folders.`);
     }
+    const baseName = path.basename(firstFile);
+    emitProgress(15, baseName);
     if (format === 'zst') {
       if (!codecs.zstd) throw new Error('Bundled zstd.exe codec not found.');
-      await runBinary(codecs.zstd, [`-${Math.max(1, level * 2)}`, '-f', firstFile, '-o', destArchivePath]);
+      await runBinary(
+        codecs.zstd,
+        [`-${Math.max(1, level * 2)}`, `-T${threads}`, '-f', firstFile, '-o', destArchivePath],
+        { timeoutMs: 0 }
+      );
+      emitProgress(100, outLabel);
       return { destArchivePath, engine: 'zstd.exe' };
     }
     if (format === 'lz4') {
       if (!codecs.lz4) throw new Error('Bundled lz4.exe codec not found.');
       const lz4Lvl = Math.min(12, Math.max(1, level));
-      await runBinary(codecs.lz4, [`-${lz4Lvl}`, '-f', firstFile, destArchivePath]);
+      await runBinary(codecs.lz4, [`-${lz4Lvl}`, '-f', firstFile, destArchivePath], { timeoutMs: 0 });
+      emitProgress(100, outLabel);
       return { destArchivePath, engine: 'lz4.exe' };
     }
     if (format === 'br') {
       if (!codecs.brotli) throw new Error('Bundled brotli.exe codec not found.');
       const brQ = Math.min(11, Math.max(1, Math.round(level * 1.2)));
-      await runBinary(codecs.brotli, [`-q`, String(brQ), '-f', firstFile, '-o', destArchivePath]);
+      await runBinary(codecs.brotli, ['-q', String(brQ), '-f', firstFile, '-o', destArchivePath], {
+        timeoutMs: 0,
+      });
+      emitProgress(100, outLabel);
       return { destArchivePath, engine: 'brotli.exe' };
     }
   }
@@ -1112,6 +1196,7 @@ async function createArchiveNative(codecs, opts) {
   const args = build7zCreateArgs(format, destArchivePath, relSources, opts);
   await runBinary(codecs.sevenZip, args, {
     cwd: commonCwd,
+    timeoutMs: 0,
     onProgress: opts.onProgress ? (p) => opts.onProgress({ stage: 'create', ...p }) : undefined,
   });
   return { destArchivePath, engine: path.basename(codecs.sevenZip) };
@@ -1176,11 +1261,11 @@ async function testArchiveNative(codecs, archivePath, password) {
 
   if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
   const info = await inspectArchiveNative(codecs, target, password);
-  const args = ['t', target, '-sccUTF-8'];
+  const args = ['t', target, '-sccUTF-8', '-bso0', '-bsp1'];
   if (password) args.push(`-p${password}`);
   else args.push('-p');
 
-  await runBinary(codecs.sevenZip, args);
+  await runBinary(codecs.sevenZip, args, { timeoutMs: 0 });
   const dur = Math.max(1, Date.now() - start);
   const fileEntries = info.entries.filter((e) => !e.isDirectory);
   return {
@@ -1796,6 +1881,7 @@ module.exports = {
   isArchiveFilename,
   isOperationLaunchIntent,
   listDrives,
+  mergeOperationIntents,
   mergeVolumesNative,
   mkdir,
   parse7zBenchmarkOutput,

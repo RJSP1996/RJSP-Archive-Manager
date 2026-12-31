@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 export const APP_NAME = 'RJSP Archive Manager';
 export const APP_AUTHOR = 'RJSP (Rodney Jan S. Parian)';
 export const APP_ID = 'com.rjsp.archivemanager';

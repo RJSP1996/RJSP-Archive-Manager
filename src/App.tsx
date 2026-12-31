@@ -229,6 +229,7 @@ export default function App() {
   const [progress, setProgress] = useState<ProgressSnapshot | null>(null);
   const cancelOpRef = useRef(false);
   const pauseOpRef = useRef(false);
+  const nativeOpStartRef = useRef<number>(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const noticeTimerRef = useRef<number | null>(null);
   const workspaceReadyRef = useRef(false);
@@ -388,14 +389,23 @@ export default function App() {
       setProgress((prev) => {
         if (!prev) return prev;
         const pct = Math.max(prev.percent, Math.min(100, payload.percent));
+        const started = nativeOpStartRef.current || performance.now();
+        const elapsedMs = Math.max(1, performance.now() - started);
+        const etaMs =
+          pct >= 4 && pct < 100 && elapsedMs >= 250
+            ? Math.round((elapsedMs * (100 - pct)) / pct)
+            : 0;
+        const fileName = payload.currentFile || prev.currentFile;
         return {
           ...prev,
           percent: pct,
-          currentFile: payload.currentFile || prev.currentFile,
+          elapsedMs,
+          etaMs,
+          currentFile: fileName,
           statusText:
             payload.stage === 'create'
-              ? `Compressing: ${payload.currentFile || prev.currentFile}`
-              : `Extracting: ${payload.currentFile || prev.currentFile}`,
+              ? `Compressing: ${fileName}`
+              : `Extracting: ${fileName}`,
         };
       });
     });
@@ -1193,6 +1203,7 @@ export default function App() {
           : [rowOrPaths.keyPath];
       const destFolder = isArray ? getParentWindowsPath(sourcePaths[0]) : location.folderPath;
       const destArchivePath = joinWindowsPath(destFolder, outName);
+      nativeOpStartRef.current = performance.now();
       setProgress({
         operation: `Creating ${outName}`,
         currentFile: sourcePaths[0].split(/[\\/]/).pop() ?? outName,
@@ -1268,6 +1279,7 @@ export default function App() {
           ? getParentWindowsPath(launchTargets[0])
           : location.folderPath;
       const destArchivePath = joinWindowsPath(destFolder, targetFilename);
+      nativeOpStartRef.current = performance.now();
       setProgress({
         operation: `Creating ${targetFilename}`,
         currentFile: sourcePaths[0].split('\\').pop() ?? targetFilename,
@@ -1414,6 +1426,7 @@ export default function App() {
 
     if (src === 'native' && window.rjspDesktop?.extractArchiveNative) {
       const archiveName = targetArchivePath.split('\\').pop() ?? targetArchivePath;
+      nativeOpStartRef.current = performance.now();
       setProgress({
         operation: `Extracting ${archiveName}`,
         currentFile: archiveName,
@@ -1503,13 +1516,42 @@ export default function App() {
       }
 
       const destRoot = opts.destinationPath.replace(/\\+$/, '');
-      ensureFolderPath(destRoot);
+      const existingPathsSet = new Set(nodes.map((n) => n.path.toLowerCase()));
+      const folderNodesToCreate: VfsNode[] = [];
+      const queueMissingFolders = (folderPath: string) => {
+        const clean = folderPath.replace(/\//g, '\\').replace(/\\+$/, '');
+        const parts = clean.split('\\').filter(Boolean);
+        if (parts.length <= 1) return;
+        let parent = `${parts[0]}\\`;
+        for (let i = 1; i < parts.length; i++) {
+          const cur = i === 1 ? `${parent}${parts[1]}` : `${parent}\\${parts[i]}`;
+          const lower = cur.toLowerCase();
+          if (!existingPathsSet.has(lower)) {
+            existingPathsSet.add(lower);
+            folderNodesToCreate.push({
+              id: `vfs:${cur}`,
+              name: parts[i],
+              path: cur,
+              parentPath: parent,
+              isDirectory: true,
+              size: 0,
+              packedSize: 0,
+              type: 'File folder',
+              modified: Date.now(),
+              crc32: '',
+              isArchive: false,
+            });
+          }
+          parent = cur;
+        }
+      };
+
+      queueMissingFolders(destRoot);
 
       const totalBytes = files.reduce((s, f) => s + f.data.length, 0) || 1;
       let processedBytes = 0;
       let lastProgressAt = 0;
       let lastYieldAt = performance.now();
-      const existingPathsSet = new Set(nodes.map((n) => n.path.toLowerCase()));
       const extractedNodes: VfsNode[] = [];
 
       for (let i = 0; i < files.length; i++) {
@@ -1553,10 +1595,10 @@ export default function App() {
           : f.path.split('/').pop() ?? f.path;
         const targetFull = joinWindowsPath(destRoot, relWindows);
         const parentDir = getParentWindowsPath(targetFull);
-        ensureFolderPath(parentDir);
+        queueMissingFolders(parentDir);
 
         if (f.isDirectory) {
-          ensureFolderPath(targetFull);
+          queueMissingFolders(targetFull);
         } else {
           let finalName = targetFull.split('\\').pop() ?? f.path;
           let finalPath = targetFull;
@@ -1600,8 +1642,8 @@ export default function App() {
         }
       }
 
-      if (extractedNodes.length > 0) {
-        upsertNodes(extractedNodes);
+      if (folderNodesToCreate.length > 0 || extractedNodes.length > 0) {
+        upsertNodes([...folderNodesToCreate, ...extractedNodes]);
       }
       setProgress(null);
 

@@ -28,6 +28,7 @@ type OpStage =
       currentFile: string;
       percent: number;
       startedAt: number;
+      itemCount: number;
       done?: boolean;
     }
   | {
@@ -125,7 +126,7 @@ export default function OperationWindowApp() {
       if (!desktop?.extractArchiveNative) return;
       cancelledRef.current = false;
       const arcName = archivePath.split(/[\\/]/).pop() ?? archivePath;
-      resizeWindow(490, 268, false);
+      resizeWindow(490, 296, false);
       setStage({
         kind: 'running',
         title: `Extracting ${arcName}`,
@@ -133,6 +134,7 @@ export default function OperationWindowApp() {
         currentFile: arcName,
         percent: 2,
         startedAt: Date.now(),
+        itemCount: 1,
       });
 
       try {
@@ -146,10 +148,10 @@ export default function OperationWindowApp() {
         if (cancelledRef.current) return;
         setStage((prev) =>
           prev.kind === 'running'
-            ? { ...prev, percent: 100, currentFile: 'Completed', done: true }
+            ? { ...prev, percent: 100, currentFile: 'Extraction completed', done: true }
             : prev
         );
-        closingTimerRef.current = window.setTimeout(closeWindow, 260);
+        closingTimerRef.current = window.setTimeout(closeWindow, 320);
       } catch (err) {
         if (cancelledRef.current) return;
         const msg = err instanceof Error ? err.message : 'Unable to extract archive.';
@@ -186,7 +188,7 @@ export default function OperationWindowApp() {
       cancelledRef.current = false;
       const outName = ensureTargetFilename(opts.name, opts.format);
       const destArchivePath = joinWindowsPath(destFolder, outName);
-      resizeWindow(490, 268, false);
+      resizeWindow(490, 296, false);
       setStage({
         kind: 'running',
         title: `Creating ${outName}`,
@@ -194,6 +196,7 @@ export default function OperationWindowApp() {
         currentFile: sourcePaths[0]?.split(/[\\/]/).pop() ?? outName,
         percent: 2,
         startedAt: Date.now(),
+        itemCount: sourcePaths.length,
       });
 
       try {
@@ -210,10 +213,10 @@ export default function OperationWindowApp() {
         if (cancelledRef.current) return;
         setStage((prev) =>
           prev.kind === 'running'
-            ? { ...prev, percent: 100, currentFile: 'Completed', done: true }
+            ? { ...prev, percent: 100, currentFile: 'Archive created', done: true }
             : prev
         );
-        closingTimerRef.current = window.setTimeout(closeWindow, 260);
+        closingTimerRef.current = window.setTimeout(closeWindow, 320);
       } catch (err) {
         if (cancelledRef.current) return;
         resizeWindow(460, 225, false);
@@ -233,7 +236,7 @@ export default function OperationWindowApp() {
       if (!desktop?.testArchiveNative) return;
       cancelledRef.current = false;
       const arcName = archivePath.split(/[\\/]/).pop() ?? archivePath;
-      resizeWindow(480, 225, false);
+      resizeWindow(490, 296, false);
       setStage({
         kind: 'running',
         title: `Testing ${arcName}`,
@@ -241,6 +244,7 @@ export default function OperationWindowApp() {
         currentFile: arcName,
         percent: 15,
         startedAt: Date.now(),
+        itemCount: 1,
       });
 
       try {
@@ -301,7 +305,7 @@ export default function OperationWindowApp() {
       }
 
       if (intent.action === 'extract-to') {
-        resizeWindow(520, 480, false);
+        resizeWindow(520, 470, false);
         setStage({
           kind: 'extract-prompt',
           archivePath: intent.targetPath,
@@ -491,12 +495,17 @@ export default function OperationWindowApp() {
     );
   }
 
-  // Compact standalone progress window (or brief initial loading frame)
+  // Compact standalone progress window matching ProgressDialog & WinRAR layout
   const title = stage.kind === 'running' ? stage.title : 'RJSP Archive Manager';
   const subtitle = stage.kind === 'running' ? stage.subtitle : 'Starting operation...';
   const percent = stage.kind === 'running' ? stage.percent : 0;
   const currentFile = stage.kind === 'running' ? stage.currentFile : 'Preparing codec...';
+  const itemCount = stage.kind === 'running' ? stage.itemCount : 1;
   const done = stage.kind === 'running' && Boolean(stage.done);
+  const etaMs =
+    !done && percent >= 4 && percent < 100 && elapsedMs >= 250
+      ? Math.round((elapsedMs * (100 - percent)) / percent)
+      : 0;
 
   return (
     <div className="w-screen h-screen flex flex-col bg-[#25272c] border border-[var(--border-strong)] select-none">
@@ -550,20 +559,42 @@ export default function OperationWindowApp() {
           />
         </div>
 
-        <div className="flex items-center justify-between text-[11.5px] font-mono-tabular text-[var(--text-secondary)]">
-          <span>
-            Progress: <strong className="text-white">{Math.round(percent)}%</strong>
-          </span>
-          <span>
-            Elapsed: <strong className="text-white">{formatDuration(elapsedMs)}</strong>
-          </span>
+        <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-[12px] font-mono-tabular">
+          <div className="flex justify-between">
+            <span className="text-[var(--text-muted)]">Progress</span>
+            <span className="text-white">{Math.round(percent)}%</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-[var(--text-muted)]">Items</span>
+            <span className="text-white">
+              {itemCount} {itemCount === 1 ? 'item' : 'items'}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-[var(--text-muted)]">Elapsed</span>
+            <span className="text-white">{formatDuration(elapsedMs)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-[var(--text-muted)]">Remaining</span>
+            <span className="text-white">
+              {done ? 'Done' : etaMs > 0 ? formatDuration(etaMs) : 'Calculating...'}
+            </span>
+          </div>
+          <div className="flex justify-between col-span-2">
+            <span className="text-[var(--text-muted)]">Priority</span>
+            <span className="text-white">Background (Low CPU)</span>
+          </div>
         </div>
       </div>
 
-      <footer className="flex items-center justify-between gap-2 px-4 py-2.5 bg-[#1f2125] border-t border-[var(--border-subtle)] shrink-0">
-        <span className="text-[11px] text-[var(--text-muted)]">
-          Background priority · Low system impact
-        </span>
+      <footer className="flex items-center justify-end gap-2 px-4 py-2.5 bg-[#1f2125] border-t border-[var(--border-subtle)] shrink-0">
+        <button
+          type="button"
+          onClick={() => window.rjspDesktop?.minimize?.()}
+          className="desktop-btn h-7 px-3.5 rounded bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-primary)] font-medium text-[12px]"
+        >
+          Background
+        </button>
         <button
           type="button"
           onClick={handleCancelRunning}

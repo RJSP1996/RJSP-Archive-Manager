@@ -179,6 +179,8 @@ function createMainWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      enableWebSQL: false,
+      backgroundThrottling: true,
     },
   });
 
@@ -218,16 +220,17 @@ function createMainWindow() {
 }
 
 const operationWindows = new Map();
+let pendingQuickAdd = null;
 
 function getOperationWindowDimensions(intent) {
-  if (!intent) return { width: 490, height: 268 };
+  if (!intent) return { width: 490, height: 296 };
   if (intent.action === 'add') {
-    return { width: 600, height: 620 };
+    return { width: 580, height: 610 };
   }
   if (intent.action === 'extract-to') {
-    return { width: 540, height: 490 };
+    return { width: 520, height: 470 };
   }
-  return { width: 490, height: 268 };
+  return { width: 490, height: 296 };
 }
 
 function createOperationWindow(intent) {
@@ -251,11 +254,17 @@ function createOperationWindow(intent) {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      enableWebSQL: false,
+      backgroundThrottling: false,
     },
   });
 
   const winId = opWin.webContents.id;
-  operationWindows.set(winId, { window: opWin, intent });
+  operationWindows.set(winId, {
+    window: opWin,
+    intent,
+    awaitingAdd: intent?.action === 'add',
+  });
 
   const bundledDir = path.join(__dirname, 'web');
   const distDir = path.join(__dirname, '..', 'dist');
@@ -280,6 +289,54 @@ function createOperationWindow(intent) {
   });
 
   return opWin;
+}
+
+function dispatchOperationIntent(intent) {
+  if (!intent || !nativeEngine.isOperationLaunchIntent(intent)) return;
+
+  // Coalesce multi-select "Add to archive..." Explorer launches into active prompt window
+  if (intent.action === 'add') {
+    for (const entry of operationWindows.values()) {
+      if (entry.awaitingAdd && !entry.window.isDestroyed()) {
+        entry.intent = nativeEngine.mergeOperationIntents(entry.intent, intent);
+        if (!entry.window.webContents.isLoading()) {
+          entry.window.webContents.send('rjsp:operation-intent', intent);
+        }
+        if (entry.window.isMinimized()) entry.window.restore();
+        entry.window.focus();
+        return;
+      }
+    }
+    createOperationWindow(intent);
+    return;
+  }
+
+  // Coalesce multi-select Explorer quick-compress invocations into a single archive job
+  if (intent.action === 'add-quick' || intent.action === 'add-quick-7z') {
+    if (pendingQuickAdd && pendingQuickAdd.action === intent.action) {
+      pendingQuickAdd.intent = nativeEngine.mergeOperationIntents(pendingQuickAdd.intent, intent);
+      return;
+    }
+    if (pendingQuickAdd && pendingQuickAdd.timer) {
+      clearTimeout(pendingQuickAdd.timer);
+      const prev = pendingQuickAdd.intent;
+      pendingQuickAdd = null;
+      createOperationWindow(prev);
+    }
+    const batch = {
+      action: intent.action,
+      intent,
+      timer: setTimeout(() => {
+        const finalIntent = batch.intent;
+        if (pendingQuickAdd === batch) pendingQuickAdd = null;
+        createOperationWindow(finalIntent);
+      }, 100),
+    };
+    pendingQuickAdd = batch;
+    return;
+  }
+
+  createOperationWindow(intent);
 }
 
 // Secure IPC window controls (work for both mainWindow and standalone operation windows)
@@ -311,6 +368,10 @@ ipcMain.handle('rjsp:get-operation-intent', (evt) => {
 });
 
 ipcMain.handle('rjsp:resize-operation-window', (evt, arg1, arg2) => {
+  const entry = operationWindows.get(evt.sender.id);
+  if (entry && typeof arg1 === 'object' && arg1 !== null && 'awaitingAdd' in arg1) {
+    entry.awaitingAdd = Boolean(arg1.awaitingAdd);
+  }
   const win = BrowserWindow.fromWebContents(evt.sender);
   const width = typeof arg1 === 'object' && arg1 !== null ? Number(arg1.width) : Number(arg1);
   const height = typeof arg1 === 'object' && arg1 !== null ? Number(arg1.height) : Number(arg2);
@@ -396,9 +457,6 @@ ipcMain.handle('rjsp:extract-archive-native', (evt, opts) =>
           evt.sender.send('rjsp:native-progress', payload);
         }
       } catch {}
-      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents !== evt.sender) {
-        mainWindow.webContents.send('rjsp:native-progress', payload);
-      }
     },
   })
 );
@@ -414,9 +472,6 @@ ipcMain.handle('rjsp:create-archive-native', (evt, opts) =>
           evt.sender.send('rjsp:native-progress', payload);
         }
       } catch {}
-      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents !== evt.sender) {
-        mainWindow.webContents.send('rjsp:native-progress', payload);
-      }
     },
   })
 );
@@ -469,8 +524,8 @@ if (!gotLock) {
   app.on('second-instance', (_evt, commandLine) => {
     const intent = nativeEngine.parseLaunchArgs(commandLine);
     if (intent && nativeEngine.isOperationLaunchIntent(intent)) {
-      // Launch dedicated compact operation window directly without opening/focusing main window
-      createOperationWindow(intent);
+      // Context-menu action: launch or append ONLY to compact standalone operation window
+      dispatchOperationIntent(intent);
       return;
     }
     if (mainWindow) {
@@ -504,7 +559,13 @@ if (!gotLock) {
         if (!target.startsWith(resolvedRoot + path.sep) && target !== resolvedRoot) {
           return new Response('Forbidden', { status: 403 });
         }
-        if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
+        let st;
+        try {
+          st = await fs.promises.stat(target);
+        } catch {
+          st = null;
+        }
+        if (!st || st.isDirectory()) {
           target = path.join(resolvedRoot, 'index.html');
         }
         const ext = path.extname(target).toLowerCase();
@@ -523,12 +584,17 @@ if (!gotLock) {
 
     if (initialLaunchIntent && nativeEngine.isOperationLaunchIntent(initialLaunchIntent)) {
       // Context-menu compression/extraction/testing: open ONLY the compact operation window
-      createOperationWindow(initialLaunchIntent);
+      const startupOp = initialLaunchIntent;
+      initialLaunchIntent = null;
+      dispatchOperationIntent(startupOp);
     } else {
       createMainWindow();
     }
   });
   app.on('window-all-closed', () => {
+    if (pendingQuickAdd?.timer) {
+      return;
+    }
     if (process.platform !== 'darwin') app.quit();
   });
 }
