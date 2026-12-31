@@ -1,16 +1,149 @@
 Windows Registry Editor Version 5.00
 
-; Replace C:\Program Files\RJSP Archive Manager\RJSP Archive Manager.exe if installed elsewhere.
-[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager]
-@="Open with RJSP Archive Manager"
-"Icon"="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\",0"
+; RJSP Archive Manager - WinRAR-style Windows 10 / Windows 11 Explorer Context Menu
+; Note: If installed per-user (default NSIS), replace C:\Program Files\... below with:
+;   C:\Users\<YourUsername>\AppData\Local\Programs\RJSP Archive Manager\RJSP Archive Manager.exe
+; Or simply click "Apply to Windows Explorer Now" inside Settings -> Windows Integration.
 
-[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\command]
+[-HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager]
+[-HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPAddToArchive]
+[-HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager]
+[-HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\RJSPArchiveManager]
+
+; ---------------------------------------------------------------------------
+; Files, Archives, and Applications (*)
+; ---------------------------------------------------------------------------
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager]
+"MUIVerb"="RJSP Archive Manager"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"SubCommands"=""
+"MultiSelectModel"="Player"
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\01_OpenWith]
+"MUIVerb"="Open with RJSP Archive Manager"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"MultiSelectModel"="Player"
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\01_OpenWith\command]
 @="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" \"%1\""
 
-[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPAddToArchive]
-@="Add to Archive (RJSP)"
-"Icon"="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\",0"
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\02_ExtractFiles]
+"MUIVerb"="Extract files..."
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"AppliesTo"="System.FileExtension:=\".zip\" OR System.FileExtension:=\".zipx\" OR System.FileExtension:=\".rar\" OR System.FileExtension:=\".7z\" OR System.FileExtension:=\".tar\" OR System.FileExtension:=\".gz\" OR System.FileExtension:=\".gzip\" OR System.FileExtension:=\".tgz\" OR System.FileExtension:=\".tbz2\" OR System.FileExtension:=\".tbz\" OR System.FileExtension:=\".txz\" OR System.FileExtension:=\".tzst\" OR System.FileExtension:=\".bz2\" OR System.FileExtension:=\".xz\" OR System.FileExtension:=\".zst\" OR System.FileExtension:=\".lz4\" OR System.FileExtension:=\".cab\" OR System.FileExtension:=\".iso\" OR System.FileExtension:=\".wim\""
 
-[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPAddToArchive\command]
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\02_ExtractFiles\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --extract-to \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\03_ExtractHere]
+"MUIVerb"="Extract Here"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"AppliesTo"="System.FileExtension:=\".zip\" OR System.FileExtension:=\".zipx\" OR System.FileExtension:=\".rar\" OR System.FileExtension:=\".7z\" OR System.FileExtension:=\".tar\" OR System.FileExtension:=\".gz\" OR System.FileExtension:=\".gzip\" OR System.FileExtension:=\".tgz\" OR System.FileExtension:=\".tbz2\" OR System.FileExtension:=\".tbz\" OR System.FileExtension:=\".txz\" OR System.FileExtension:=\".tzst\" OR System.FileExtension:=\".bz2\" OR System.FileExtension:=\".xz\" OR System.FileExtension:=\".zst\" OR System.FileExtension:=\".lz4\" OR System.FileExtension:=\".cab\" OR System.FileExtension:=\".iso\" OR System.FileExtension:=\".wim\""
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\03_ExtractHere\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --extract-here \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\04_ExtractToFolder]
+"MUIVerb"="Extract to subfolder\\"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"AppliesTo"="System.FileExtension:=\".zip\" OR System.FileExtension:=\".zipx\" OR System.FileExtension:=\".rar\" OR System.FileExtension:=\".7z\" OR System.FileExtension:=\".tar\" OR System.FileExtension:=\".gz\" OR System.FileExtension:=\".gzip\" OR System.FileExtension:=\".tgz\" OR System.FileExtension:=\".tbz2\" OR System.FileExtension:=\".tbz\" OR System.FileExtension:=\".txz\" OR System.FileExtension:=\".tzst\" OR System.FileExtension:=\".bz2\" OR System.FileExtension:=\".xz\" OR System.FileExtension:=\".zst\" OR System.FileExtension:=\".lz4\" OR System.FileExtension:=\".cab\" OR System.FileExtension:=\".iso\" OR System.FileExtension:=\".wim\""
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\04_ExtractToFolder\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --extract-folder \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\05_TestArchive]
+"MUIVerb"="Test archive"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"CommandFlags"=dword:00000020
+"AppliesTo"="System.FileExtension:=\".zip\" OR System.FileExtension:=\".zipx\" OR System.FileExtension:=\".rar\" OR System.FileExtension:=\".7z\" OR System.FileExtension:=\".tar\" OR System.FileExtension:=\".gz\" OR System.FileExtension:=\".gzip\" OR System.FileExtension:=\".tgz\" OR System.FileExtension:=\".tbz2\" OR System.FileExtension:=\".tbz\" OR System.FileExtension:=\".txz\" OR System.FileExtension:=\".tzst\" OR System.FileExtension:=\".bz2\" OR System.FileExtension:=\".xz\" OR System.FileExtension:=\".zst\" OR System.FileExtension:=\".lz4\" OR System.FileExtension:=\".cab\" OR System.FileExtension:=\".iso\" OR System.FileExtension:=\".wim\""
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\05_TestArchive\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --test \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\06_AddToArchive]
+"MUIVerb"="Add to archive..."
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"CommandFlags"=dword:00000020
+"MultiSelectModel"="Player"
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\06_AddToArchive\command]
 @="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --add \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\07_AddToZip]
+"MUIVerb"="Add to archive (.zip)"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"MultiSelectModel"="Player"
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\07_AddToZip\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --add-quick \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\08_AddTo7z]
+"MUIVerb"="Add to archive (.7z)"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"MultiSelectModel"="Player"
+
+[HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager\shell\08_AddTo7z\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --add-quick-7z \"%1\""
+
+; ---------------------------------------------------------------------------
+; Folders (Directory)
+; ---------------------------------------------------------------------------
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager]
+"MUIVerb"="RJSP Archive Manager"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"SubCommands"=""
+"MultiSelectModel"="Player"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager\shell\01_AddToArchive]
+"MUIVerb"="Add to archive..."
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"MultiSelectModel"="Player"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager\shell\01_AddToArchive\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --add \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager\shell\02_AddToZip]
+"MUIVerb"="Add to archive (.zip)"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"MultiSelectModel"="Player"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager\shell\02_AddToZip\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --add-quick \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager\shell\03_AddTo7z]
+"MUIVerb"="Add to archive (.7z)"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"MultiSelectModel"="Player"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager\shell\03_AddTo7z\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --add-quick-7z \"%1\""
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager\shell\04_OpenWith]
+"MUIVerb"="Open folder in RJSP Archive Manager"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"CommandFlags"=dword:00000020
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager\shell\04_OpenWith\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" \"%1\""
+
+; ---------------------------------------------------------------------------
+; Folder Background (Directory\Background)
+; ---------------------------------------------------------------------------
+[HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\RJSPArchiveManager]
+"MUIVerb"="RJSP Archive Manager"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+"SubCommands"=""
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\RJSPArchiveManager\shell\01_OpenWith]
+"MUIVerb"="Open folder in RJSP Archive Manager"
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\RJSPArchiveManager\shell\01_OpenWith\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" \"%V\""
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\RJSPArchiveManager\shell\02_AddToArchive]
+"MUIVerb"="Add folder to archive..."
+"Icon"="C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe,0"
+
+[HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\RJSPArchiveManager\shell\02_AddToArchive\command]
+@="\"C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe\" --add \"%V\""

@@ -428,9 +428,25 @@ function parseLaunchArgs(argv, statFn) {
     const target = path.normalize(args[1]);
     return { action: 'extract-to', targetPath: target, targets: [target] };
   }
+  if (flag === '--extract-folder' && args[1]) {
+    const target = path.normalize(args[1]);
+    return { action: 'extract-folder', targetPath: target, targets: [target] };
+  }
+  if (flag === '--test' && args[1]) {
+    const target = path.normalize(args[1]);
+    return { action: 'test', targetPath: target, targets: [target] };
+  }
   if (flag === '--add' && args.length >= 2) {
     const targets = args.slice(1).map((p) => path.normalize(p));
     return { action: 'add', targetPath: targets[0], targets };
+  }
+  if (flag === '--add-quick' && args.length >= 2) {
+    const targets = args.slice(1).map((p) => path.normalize(p));
+    return { action: 'add-quick', format: 'zip', targetPath: targets[0], targets };
+  }
+  if (flag === '--add-quick-7z' && args.length >= 2) {
+    const targets = args.slice(1).map((p) => path.normalize(p));
+    return { action: 'add-quick-7z', format: '7z', targetPath: targets[0], targets };
   }
 
   const first = path.normalize(args[0]);
@@ -439,7 +455,15 @@ function parseLaunchArgs(argv, statFn) {
     if (info.isDirectory) {
       return { action: 'open-folder', targetPath: first, targets: [first] };
     }
-    return { action: 'open-archive', targetPath: first, targets: [first] };
+    if (isArchiveFilename(first)) {
+      return { action: 'open-archive', targetPath: first, targets: [first] };
+    }
+    return {
+      action: 'open-folder',
+      targetPath: path.dirname(first),
+      selectedFile: path.basename(first),
+      targets: [first],
+    };
   }
 
   return null;
@@ -1389,9 +1413,300 @@ async function protectArchiveNative(codecs, opts) {
   }
 }
 
+const ARCHIVE_AQS_FILTER = [
+  '.zip', '.zipx', '.rar', '.7z', '.tar', '.gz', '.gzip', '.tgz',
+  '.tbz2', '.tbz', '.txz', '.tzst', '.bz2', '.xz', '.zst', '.lz4',
+  '.cab', '.iso', '.wim',
+]
+  .map((ext) => `System.FileExtension:="${ext}"`)
+  .join(' OR ');
+
+function buildWindowsContextMenuRegistryPlan(exePath, contextMenuPrefs = {}) {
+  const cleanExe = String(exePath || '').trim() || 'C:\\Program Files\\RJSP Archive Manager\\RJSP Archive Manager.exe';
+  const iconVal = `${cleanExe},0`;
+  const prefs = {
+    extractHere: contextMenuPrefs.extractHere !== false,
+    extractToFolder: contextMenuPrefs.extractToFolder !== false,
+    addToArchive: contextMenuPrefs.addToArchive !== false,
+    openWithManager: contextMenuPrefs.openWithManager !== false,
+    sendToMenu: contextMenuPrefs.sendToMenu !== false,
+    win11ClassicMenu: Boolean(contextMenuPrefs.win11ClassicMenu),
+  };
+
+  const fileVerbs = [];
+  if (prefs.openWithManager) {
+    fileVerbs.push({
+      key: '01_OpenWith',
+      label: 'Open with RJSP Archive Manager',
+      command: `"${cleanExe}" "%1"`,
+      multiSelect: true,
+    });
+  }
+  if (prefs.extractToFolder) {
+    fileVerbs.push({
+      key: '02_ExtractFiles',
+      label: 'Extract files...',
+      command: `"${cleanExe}" --extract-to "%1"`,
+      appliesTo: ARCHIVE_AQS_FILTER,
+    });
+  }
+  if (prefs.extractHere) {
+    fileVerbs.push({
+      key: '03_ExtractHere',
+      label: 'Extract Here',
+      command: `"${cleanExe}" --extract-here "%1"`,
+      appliesTo: ARCHIVE_AQS_FILTER,
+    });
+  }
+  if (prefs.extractToFolder) {
+    fileVerbs.push({
+      key: '04_ExtractToFolder',
+      label: 'Extract to subfolder\\',
+      command: `"${cleanExe}" --extract-folder "%1"`,
+      appliesTo: ARCHIVE_AQS_FILTER,
+    });
+  }
+  if (prefs.extractHere || prefs.extractToFolder) {
+    fileVerbs.push({
+      key: '05_TestArchive',
+      label: 'Test archive',
+      command: `"${cleanExe}" --test "%1"`,
+      appliesTo: ARCHIVE_AQS_FILTER,
+      separatorBefore: true,
+    });
+  }
+  if (prefs.addToArchive) {
+    fileVerbs.push(
+      {
+        key: '06_AddToArchive',
+        label: 'Add to archive...',
+        command: `"${cleanExe}" --add "%1"`,
+        separatorBefore: fileVerbs.length > 0,
+        multiSelect: true,
+      },
+      {
+        key: '07_AddToZip',
+        label: 'Add to archive (.zip)',
+        command: `"${cleanExe}" --add-quick "%1"`,
+        multiSelect: true,
+      },
+      {
+        key: '08_AddTo7z',
+        label: 'Add to archive (.7z)',
+        command: `"${cleanExe}" --add-quick-7z "%1"`,
+        multiSelect: true,
+      }
+    );
+  }
+
+  const folderVerbs = [];
+  if (prefs.addToArchive) {
+    folderVerbs.push(
+      {
+        key: '01_AddToArchive',
+        label: 'Add to archive...',
+        command: `"${cleanExe}" --add "%1"`,
+        multiSelect: true,
+      },
+      {
+        key: '02_AddToZip',
+        label: 'Add to archive (.zip)',
+        command: `"${cleanExe}" --add-quick "%1"`,
+        multiSelect: true,
+      },
+      {
+        key: '03_AddTo7z',
+        label: 'Add to archive (.7z)',
+        command: `"${cleanExe}" --add-quick-7z "%1"`,
+        multiSelect: true,
+      }
+    );
+  }
+  if (prefs.openWithManager) {
+    folderVerbs.push({
+      key: '04_OpenWith',
+      label: 'Open folder in RJSP Archive Manager',
+      command: `"${cleanExe}" "%1"`,
+      separatorBefore: folderVerbs.length > 0,
+    });
+  }
+
+  const backgroundVerbs = [];
+  if (prefs.openWithManager) {
+    backgroundVerbs.push({
+      key: '01_OpenWith',
+      label: 'Open folder in RJSP Archive Manager',
+      command: `"${cleanExe}" "%V"`,
+    });
+  }
+  if (prefs.addToArchive) {
+    backgroundVerbs.push({
+      key: '02_AddToArchive',
+      label: 'Add folder to archive...',
+      command: `"${cleanExe}" --add "%V"`,
+    });
+  }
+
+  return {
+    exePath: cleanExe,
+    iconVal,
+    prefs,
+    fileVerbs,
+    folderVerbs,
+    backgroundVerbs,
+  };
+}
+
+function psEscape(str) {
+  return String(str || '').replace(/'/g, "''");
+}
+
+function buildContextMenuPowerShellScript(plan) {
+  const lines = [
+    '$ErrorActionPreference = "Stop"',
+    'function Set-RegVerb($keyPath, $label, $icon, $cmd, $appliesTo, $sepBefore, $multiSelect) {',
+    '  New-Item -Path $keyPath -Force | Out-Null',
+    '  Set-ItemProperty -Path $keyPath -Name "MUIVerb" -Value $label -Type String',
+    '  Set-ItemProperty -Path $keyPath -Name "Icon" -Value $icon -Type String',
+    '  if ($appliesTo) { Set-ItemProperty -Path $keyPath -Name "AppliesTo" -Value $appliesTo -Type String }',
+    '  if ($sepBefore) { Set-ItemProperty -Path $keyPath -Name "CommandFlags" -Value 32 -Type DWord }',
+    '  if ($multiSelect) { Set-ItemProperty -Path $keyPath -Name "MultiSelectModel" -Value "Player" -Type String }',
+    '  $cmdKey = Join-Path $keyPath "command"',
+    '  New-Item -Path $cmdKey -Force | Out-Null',
+    '  Set-Item -Path $cmdKey -Value $cmd',
+    '}',
+    'function Reset-ParentMenu($basePath, $icon, $verbs) {',
+    '  if (Test-Path $basePath) { Remove-Item -Path $basePath -Recurse -Force }',
+    '  if ($verbs.Count -eq 0) { return }',
+    '  New-Item -Path $basePath -Force | Out-Null',
+    '  Set-ItemProperty -Path $basePath -Name "MUIVerb" -Value "RJSP Archive Manager" -Type String',
+    '  Set-ItemProperty -Path $basePath -Name "Icon" -Value $icon -Type String',
+    '  Set-ItemProperty -Path $basePath -Name "SubCommands" -Value "" -Type String',
+    '  Set-ItemProperty -Path $basePath -Name "MultiSelectModel" -Value "Player" -Type String',
+    '}',
+    'if (Test-Path "HKCU:\\Software\\Classes\\Directory\\shell\\RJSPAddToArchive") { Remove-Item -Path "HKCU:\\Software\\Classes\\Directory\\shell\\RJSPAddToArchive" -Recurse -Force }',
+  ];
+
+  const emitSection = (baseRegPath, verbs) => {
+    lines.push(`$base = '${psEscape(baseRegPath)}'`);
+    lines.push(`Reset-ParentMenu $base '${psEscape(plan.iconVal)}' @(${verbs.length > 0 ? '1' : ''})`);
+    for (const v of verbs) {
+      const subPath = `${baseRegPath}\\shell\\${v.key}`;
+      lines.push(
+        `Set-RegVerb '${psEscape(subPath)}' '${psEscape(v.label)}' '${psEscape(plan.iconVal)}' '${psEscape(v.command)}' '${psEscape(v.appliesTo || '')}' $${v.separatorBefore ? 'true' : 'false'} $${v.multiSelect ? 'true' : 'false'}`
+      );
+    }
+  };
+
+  emitSection('HKCU:\\Software\\Classes\\*\\shell\\RJSPArchiveManager', plan.fileVerbs);
+  emitSection('HKCU:\\Software\\Classes\\Directory\\shell\\RJSPArchiveManager', plan.folderVerbs);
+  emitSection('HKCU:\\Software\\Classes\\Directory\\Background\\shell\\RJSPArchiveManager', plan.backgroundVerbs);
+
+  // Register Open With application entry
+  lines.push(
+    'New-Item -Path "HKCU:\\Software\\Classes\\Applications\\RJSP Archive Manager.exe\\DefaultIcon" -Force | Out-Null',
+    `Set-ItemProperty -Path "HKCU:\\Software\\Classes\\Applications\\RJSP Archive Manager.exe" -Name "FriendlyAppName" -Value "RJSP Archive Manager" -Type String`,
+    `Set-Item -Path "HKCU:\\Software\\Classes\\Applications\\RJSP Archive Manager.exe\\DefaultIcon" -Value '${psEscape(plan.iconVal)}'`,
+    'New-Item -Path "HKCU:\\Software\\Classes\\Applications\\RJSP Archive Manager.exe\\shell\\open\\command" -Force | Out-Null',
+    `Set-Item -Path "HKCU:\\Software\\Classes\\Applications\\RJSP Archive Manager.exe\\shell\\open\\command" -Value '"${psEscape(plan.exePath)}" "%1"'`
+  );
+
+  // Optional Windows 11 Classic Full Context Menu toggle
+  if (plan.prefs.win11ClassicMenu) {
+    lines.push(
+      'New-Item -Path "HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32" -Force | Out-Null',
+      'Set-Item -Path "HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32" -Value ""'
+    );
+  } else {
+    lines.push(
+      'if (Test-Path "HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}") { Remove-Item -Path "HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}" -Recurse -Force }'
+    );
+  }
+
+  return lines.join('\n');
+}
+
+async function syncWindowsContextMenu(exePath, contextMenuPrefs = {}, shortcutHelper = null) {
+  const plan = buildWindowsContextMenuRegistryPlan(exePath, contextMenuPrefs);
+  if (process.platform !== 'win32') {
+    return {
+      supported: false,
+      applied: false,
+      fileVerbCount: plan.fileVerbs.length,
+      folderVerbCount: plan.folderVerbs.length,
+      win11ClassicMenu: plan.prefs.win11ClassicMenu,
+      message: 'Windows Registry context menu sync is only active when running on Windows 10/11.',
+    };
+  }
+
+  const script = buildContextMenuPowerShellScript(plan);
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    { shell: false, windowsHide: true, timeout: 10000 }
+  );
+
+  // Sync SendTo shortcut
+  const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  const sendToLnk = path.join(appData, 'Microsoft', 'Windows', 'SendTo', 'RJSP Archive Manager.lnk');
+  if (plan.prefs.sendToMenu && typeof shortcutHelper === 'function') {
+    try {
+      shortcutHelper(sendToLnk, plan.exePath);
+    } catch {
+      // Ignore shortcut creation failures
+    }
+  } else if (!plan.prefs.sendToMenu && fs.existsSync(sendToLnk)) {
+    try {
+      await fs.promises.unlink(sendToLnk);
+    } catch {
+      // Ignore unlink failures
+    }
+  }
+
+  return {
+    supported: true,
+    applied: true,
+    fileVerbCount: plan.fileVerbs.length,
+    folderVerbCount: plan.folderVerbs.length,
+    win11ClassicMenu: plan.prefs.win11ClassicMenu,
+    message: plan.prefs.win11ClassicMenu
+      ? 'Updated Windows Explorer context menu & Win11 classic mode. Restart Explorer or sign out/in if classic mode was just changed.'
+      : 'Updated Windows Explorer WinRAR-style context menu.',
+  };
+}
+
+async function getWindowsContextMenuStatus() {
+  if (process.platform !== 'win32') {
+    return { supported: false, registered: false, win11ClassicMenu: false };
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '@{ registered = (Test-Path "HKCU:\\Software\\Classes\\*\\shell\\RJSPArchiveManager\\shell"); win11ClassicMenu = (Test-Path "HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32") } | ConvertTo-Json -Compress',
+      ],
+      { shell: false, windowsHide: true, timeout: 5000 }
+    );
+    const parsed = JSON.parse(stdout || '{}');
+    return {
+      supported: true,
+      registered: Boolean(parsed.registered),
+      win11ClassicMenu: Boolean(parsed.win11ClassicMenu),
+    };
+  } catch {
+    return { supported: true, registered: false, win11ClassicMenu: false };
+  }
+}
+
 module.exports = {
+  ARCHIVE_AQS_FILTER,
   ARCHIVE_EXTENSIONS,
   build7zCreateArgs,
+  buildWindowsContextMenuRegistryPlan,
   cancelActiveNativeOp,
   convertArchiveNative,
   convertBufferNative,
@@ -1402,6 +1717,7 @@ module.exports = {
   extractBufferNative,
   extractEntryBytesNative,
   getFileTypeLabel,
+  getWindowsContextMenuStatus,
   inspectArchiveNative,
   inspectBufferNative,
   isArchiveFilename,
@@ -1420,6 +1736,7 @@ module.exports = {
   resolveCodecPaths,
   runNativeBenchmark,
   splitArchiveNative,
+  syncWindowsContextMenu,
   testArchiveNative,
   validateFsPath,
   validateSafeFilename,

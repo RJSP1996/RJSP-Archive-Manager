@@ -1,4 +1,7 @@
 Windows Registry Editor Version 5.00
 
 [-HKEY_CURRENT_USER\Software\Classes\*\shell\RJSPArchiveManager]
+[-HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPArchiveManager]
 [-HKEY_CURRENT_USER\Software\Classes\Directory\shell\RJSPAddToArchive]
+[-HKEY_CURRENT_USER\Software\Classes\Directory\Background\shell\RJSPArchiveManager]
+[-HKEY_CURRENT_USER\Software\Classes\Applications\RJSP Archive Manager.exe]

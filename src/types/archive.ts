@@ -170,6 +170,7 @@ export interface AppPreferences {
     addToArchive: boolean;
     openWithManager: boolean;
     sendToMenu: boolean;
+    win11ClassicMenu?: boolean;
   };
   recentPaths: string[];
 }
@@ -280,7 +281,17 @@ export interface NativeBenchmarkResult {
 }
 
 export interface LaunchIntent {
-  action: 'open-archive' | 'open-folder' | 'extract-here' | 'extract-to' | 'add';
+  action:
+    | 'open-archive'
+    | 'open-folder'
+    | 'extract-here'
+    | 'extract-to'
+    | 'extract-folder'
+    | 'test'
+    | 'add'
+    | 'add-quick'
+    | 'add-quick-7z';
+  format?: 'zip' | '7z';
   targetPath: string;
   selectedFile?: string;
   targets: string[];
@@ -381,6 +392,19 @@ export type DesktopBridge = {
     password?: string;
   }) => Promise<{ filename: string; data: Uint8Array; engine: string }>;
   runNativeBenchmark?: () => Promise<NativeBenchmarkResult>;
+  syncWindowsContextMenu?: (prefs: AppPreferences['contextMenuItems']) => Promise<{
+    supported: boolean;
+    applied: boolean;
+    fileVerbCount: number;
+    folderVerbCount: number;
+    win11ClassicMenu: boolean;
+    message: string;
+  }>;
+  getWindowsContextMenuStatus?: () => Promise<{
+    supported: boolean;
+    registered: boolean;
+    win11ClassicMenu: boolean;
+  }>;
 };
 
 declare global {

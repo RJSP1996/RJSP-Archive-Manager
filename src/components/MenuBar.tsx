@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Check } from 'lucide-react';
 
 export interface MenuEntry {
@@ -8,6 +8,8 @@ export interface MenuEntry {
   separator?: boolean;
   disabled?: boolean;
   checked?: boolean;
+  primary?: boolean;
+  icon?: ReactNode;
   onClick?: () => void;
 }
 

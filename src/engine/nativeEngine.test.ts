@@ -20,11 +20,38 @@ const nativeEngine = require('../../desktop/nativeEngine.cjs') as {
     argv: string[],
     statFn?: (p: string) => { exists: boolean; isDirectory: boolean }
   ) => {
-    action: 'open-archive' | 'open-folder' | 'extract-here' | 'extract-to' | 'add';
+    action:
+      | 'open-archive'
+      | 'open-folder'
+      | 'extract-here'
+      | 'extract-to'
+      | 'extract-folder'
+      | 'test'
+      | 'add'
+      | 'add-quick'
+      | 'add-quick-7z';
+    format?: 'zip' | '7z';
     targetPath: string;
     selectedFile?: string;
     targets: string[];
   } | null;
+  buildWindowsContextMenuRegistryPlan: (
+    exePath: string,
+    prefs?: {
+      extractHere?: boolean;
+      extractToFolder?: boolean;
+      addToArchive?: boolean;
+      openWithManager?: boolean;
+      sendToMenu?: boolean;
+      win11ClassicMenu?: boolean;
+    }
+  ) => {
+    exePath: string;
+    iconVal: string;
+    fileVerbs: Array<{ key: string; label: string; command: string; appliesTo?: string; separatorBefore?: boolean }>;
+    folderVerbs: Array<{ key: string; label: string; command: string; separatorBefore?: boolean }>;
+    backgroundVerbs: Array<{ key: string; label: string; command: string }>;
+  };
   splitArchiveNative: (opts: {
     sourcePath: string;
     partBytes: number;
@@ -70,11 +97,49 @@ test('parseLaunchArgs handles Windows Explorer launch & context-menu flags clean
   );
 
   assert.deepEqual(
+    nativeEngine.parseLaunchArgs(['app.exe', '--extract-folder', 'D:\\Builds\\Release.zip']),
+    {
+      action: 'extract-folder',
+      targetPath: path.normalize('D:\\Builds\\Release.zip'),
+      targets: [path.normalize('D:\\Builds\\Release.zip')],
+    }
+  );
+
+  assert.deepEqual(
+    nativeEngine.parseLaunchArgs(['app.exe', '--test', 'D:\\Builds\\Release.7z']),
+    {
+      action: 'test',
+      targetPath: path.normalize('D:\\Builds\\Release.7z'),
+      targets: [path.normalize('D:\\Builds\\Release.7z')],
+    }
+  );
+
+  assert.deepEqual(
     nativeEngine.parseLaunchArgs(['app.exe', '--add', 'D:\\Docs\\a.txt', 'D:\\Docs\\b.txt']),
     {
       action: 'add',
       targetPath: path.normalize('D:\\Docs\\a.txt'),
       targets: [path.normalize('D:\\Docs\\a.txt'), path.normalize('D:\\Docs\\b.txt')],
+    }
+  );
+
+  assert.deepEqual(
+    nativeEngine.parseLaunchArgs(['app.exe', '--add-quick', 'D:\\Apps\\Setup.exe']),
+    {
+      action: 'add-quick',
+      format: 'zip',
+      targetPath: path.normalize('D:\\Apps\\Setup.exe'),
+      targets: [path.normalize('D:\\Apps\\Setup.exe')],
+    }
+  );
+
+  assert.deepEqual(
+    nativeEngine.parseLaunchArgs(['app.exe', '--add-quick-7z', 'D:\\Projects\\Folder']),
+    {
+      action: 'add-quick-7z',
+      format: '7z',
+      targetPath: path.normalize('D:\\Projects\\Folder'),
+      targets: [path.normalize('D:\\Projects\\Folder')],
     }
   );
 
@@ -91,6 +156,19 @@ test('parseLaunchArgs handles Windows Explorer launch & context-menu flags clean
   );
 
   assert.deepEqual(
+    nativeEngine.parseLaunchArgs(['app.exe', 'D:\\Apps\\Installer.exe'], () => ({
+      exists: true,
+      isDirectory: false,
+    })),
+    {
+      action: 'open-folder',
+      targetPath: path.dirname(path.normalize('D:\\Apps\\Installer.exe')),
+      selectedFile: path.basename(path.normalize('D:\\Apps\\Installer.exe')),
+      targets: [path.normalize('D:\\Apps\\Installer.exe')],
+    }
+  );
+
+  assert.deepEqual(
     nativeEngine.parseLaunchArgs(['app.exe', 'D:\\Projects\\Src'], () => ({
       exists: true,
       isDirectory: true,
@@ -101,6 +179,26 @@ test('parseLaunchArgs handles Windows Explorer launch & context-menu flags clean
       targets: [path.normalize('D:\\Projects\\Src')],
     }
   );
+});
+
+test('buildWindowsContextMenuRegistryPlan generates WinRAR-style cascading verbs for files, apps, and folders', () => {
+  const plan = nativeEngine.buildWindowsContextMenuRegistryPlan(
+    'C:\\Users\\RJSP\\AppData\\Local\\Programs\\RJSP Archive Manager\\RJSP Archive Manager.exe',
+    { extractHere: true, extractToFolder: true, addToArchive: true, openWithManager: true, win11ClassicMenu: true }
+  );
+
+  assert.equal(
+    plan.iconVal,
+    'C:\\Users\\RJSP\\AppData\\Local\\Programs\\RJSP Archive Manager\\RJSP Archive Manager.exe,0'
+  );
+  assert.ok(plan.fileVerbs.some((v) => v.label === 'Extract Here' && Boolean(v.appliesTo)));
+  assert.ok(plan.fileVerbs.some((v) => v.label === 'Extract to subfolder\\' && Boolean(v.appliesTo)));
+  assert.ok(plan.fileVerbs.some((v) => v.label === 'Test archive' && v.separatorBefore));
+  assert.ok(plan.fileVerbs.some((v) => v.label === 'Add to archive...' && !v.appliesTo));
+  assert.ok(plan.fileVerbs.some((v) => v.label === 'Add to archive (.zip)' && !v.appliesTo));
+  assert.ok(plan.folderVerbs.some((v) => v.label === 'Add to archive...'));
+  assert.ok(plan.folderVerbs.some((v) => v.label === 'Open folder in RJSP Archive Manager'));
+  assert.equal(plan.backgroundVerbs.length, 2);
 });
 
 test('splitArchiveNative and mergeVolumesNative round-trip binary bytes losslessly on disk', async () => {

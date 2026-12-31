@@ -76,6 +76,7 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     addToArchive: true,
     openWithManager: true,
     sendToMenu: true,
+    win11ClassicMenu: false,
   },
   recentPaths: [],
 };

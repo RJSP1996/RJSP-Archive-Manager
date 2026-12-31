@@ -331,6 +331,20 @@ ipcMain.handle('rjsp:convert-buffer-native', (_evt, opts) =>
 ipcMain.handle('rjsp:run-native-benchmark', () =>
   nativeEngine.runNativeBenchmark(getCodecs())
 );
+ipcMain.handle('rjsp:sync-windows-context-menu', (_evt, contextMenuPrefs) =>
+  nativeEngine.syncWindowsContextMenu(process.execPath, contextMenuPrefs, (lnkPath, targetExe) => {
+    shell.writeShortcutLink(lnkPath, 'create', {
+      target: targetExe,
+      args: '--add',
+      icon: targetExe,
+      iconIndex: 0,
+      description: 'Add to archive with RJSP Archive Manager',
+    });
+  })
+);
+ipcMain.handle('rjsp:get-windows-context-menu-status', () =>
+  nativeEngine.getWindowsContextMenuStatus()
+);
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

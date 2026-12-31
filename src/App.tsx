@@ -1,4 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Archive,
+  ArrowRightLeft,
+  Download,
+  Eye,
+  FolderOpen,
+  FolderOutput,
+  FolderPlus,
+  Info,
+  Layers,
+  PackagePlus,
+  Pencil,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import { TitleBar } from './components/TitleBar';
 import { MenuBar, type MenuDefinition, type MenuEntry } from './components/MenuBar';
 import { Toolbar } from './components/Toolbar';
@@ -1112,6 +1127,13 @@ export default function App() {
     return out;
   }, [currentRows, location.folderPath, nodeByPath, nodes, selectedRows]);
 
+  const getArchiveStem = (name: string): string => {
+    const cleaned = (name.trim() || 'Archive').replace(/[<>:"/\\|?*]/g, '_');
+    const knownSuffix = /\.(tar\.gz|tar\.bz2|tar\.xz|tar\.zst|tgz|tbz2|tbz|txz|tzst|zip|zipx|rar|7z|tar|gz|gzip|bz2|xz|zst|lz4|br|cab|iso|wim|arj|lzh|apk|jar|epub)$/i;
+    const stripped = cleaned.replace(knownSuffix, '');
+    return stripped || cleaned;
+  };
+
   // Create archive handler (shared JS engine + native 7z/zstd/xz codecs)
   const ensureTargetFilename = (rawName: string, format: AnyTargetFormat): string => {
     const cleaned = (rawName.trim() || 'Archive').replace(/[<>:"/\\|?*]/g, '_');
@@ -1120,6 +1142,81 @@ export default function App() {
     return knownSuffix.test(cleaned)
       ? cleaned.replace(knownSuffix, `.${ext}`)
       : `${cleaned}.${ext}`;
+  };
+
+  const handleQuickCompress = async (
+    rowOrPaths: BrowserRowItem | string[],
+    format: 'zip' | '7z',
+    sourceOverride?: 'sample' | 'native'
+  ) => {
+    const isArray = Array.isArray(rowOrPaths);
+    const src = sourceOverride ?? activeSource;
+    const rawName = isArray
+      ? rowOrPaths.length === 1
+        ? rowOrPaths[0].split(/[\\/]/).pop() ?? 'Archive'
+        : 'Archive'
+      : rowOrPaths.name;
+    const stem = isArray && rowOrPaths.length > 1
+      ? 'Archive'
+      : !isArray && rowOrPaths.isDirectory
+        ? rawName
+        : rawName.replace(/\.[^.]+$/, '') || rawName;
+    const outName = ensureTargetFilename(stem, format);
+
+    if (src === 'native' && window.rjspDesktop?.createArchiveNative) {
+      const sourcePaths = isArray
+        ? rowOrPaths
+        : selectedRows.length > 1 && selectedRows.some((s) => s.keyPath === rowOrPaths.keyPath)
+          ? selectedRows.map((s) => s.keyPath)
+          : [rowOrPaths.keyPath];
+      const destFolder = isArray ? getParentWindowsPath(sourcePaths[0]) : location.folderPath;
+      const destArchivePath = joinWindowsPath(destFolder, outName);
+      setProgress({
+        operation: `Creating ${outName}`,
+        currentFile: sourcePaths[0].split(/[\\/]/).pop() ?? outName,
+        processedFiles: 0,
+        totalFiles: sourcePaths.length,
+        processedBytes: 0,
+        totalBytes: 1,
+        percent: 5,
+        speedBytesPerSec: 0,
+        elapsedMs: 1,
+        etaMs: 0,
+        paused: false,
+        statusText: `Compressing to ${outName}...`,
+      });
+      try {
+        const res = await window.rjspDesktop.createArchiveNative({
+          sourcePaths,
+          destArchivePath,
+          format,
+          compressionLevel: prefs.defaultCompressionLevel,
+          solid: format === '7z',
+        });
+        setProgress(null);
+        await refreshNativeDir(destFolder);
+        flashNotice(`Created ${outName} via ${res.engine}`);
+      } catch (err) {
+        setProgress(null);
+        setModal({
+          type: 'notice',
+          title: 'Quick Compress Failed',
+          message: err instanceof Error ? err.message : 'Unable to create archive.',
+        });
+      }
+      return;
+    }
+
+    await handleCreateArchive({
+      name: stem,
+      format,
+      method: format === '7z' ? 'LZMA2' : 'Deflate',
+      compressionLevel: prefs.defaultCompressionLevel,
+      solid: format === '7z',
+      encryptionType: 'aes-256',
+      preservePaths: true,
+      preserveTimestamps: true,
+    });
   };
 
   const handleCreateArchive = async (opts: CreateArchiveOptions) => {
@@ -1513,11 +1610,16 @@ export default function App() {
   };
 
   // Integrity test handler
-  const handleTestArchive = async (targetArchivePath?: string, pwOverride?: string) => {
+  const handleTestArchive = async (
+    targetArchivePath?: string,
+    pwOverride?: string,
+    sourceOverride?: 'sample' | 'native'
+  ) => {
     const path = targetArchivePath ?? selectedArchivePath;
     if (!path) return;
+    const src = sourceOverride ?? activeSource;
 
-    if (activeSource === 'native' && window.rjspDesktop?.testArchiveNative) {
+    if (src === 'native' && window.rjspDesktop?.testArchiveNative) {
       try {
         const res = await window.rjspDesktop.testArchiveNative(path, pwOverride ?? passwordCache[path]);
         setModal({ type: 'test', result: res });
@@ -2441,6 +2543,27 @@ export default function App() {
       );
       return;
     }
+    if (intent.action === 'extract-folder') {
+      const archiveFilename = intent.targetPath.split(/[\\/]/).pop() ?? 'Extracted';
+      const subfolder = joinWindowsPath(parentDir, getArchiveStem(archiveFilename));
+      setOpenArchiveInfo(null, targetTid);
+      navigate(
+        { source: 'native', folderPath: parentDir, archivePath: undefined, archiveSubPath: '' },
+        targetTid
+      );
+      void handleExtractArchive(
+        intent.targetPath,
+        {
+          destinationPath: subfolder,
+          preserveFolders: true,
+          overwrite: 'rename',
+          selectedOnly: false,
+          downloadToDisk: false,
+        },
+        'native'
+      );
+      return;
+    }
     if (intent.action === 'extract-to') {
       setOpenArchiveInfo(null, targetTid);
       navigate(
@@ -2450,13 +2573,39 @@ export default function App() {
       setModal({ type: 'extract', targetArchivePath: intent.targetPath });
       return;
     }
-    if (intent.action === 'add') {
+    if (intent.action === 'test') {
       setOpenArchiveInfo(null, targetTid);
       navigate(
         { source: 'native', folderPath: parentDir, archivePath: undefined, archiveSubPath: '' },
         targetTid
       );
-      setPendingAddPaths(intent.targets?.length ? intent.targets : [intent.targetPath]);
+      void handleTestArchive(intent.targetPath, undefined, 'native');
+      return;
+    }
+    if (intent.action === 'add-quick' || intent.action === 'add-quick-7z') {
+      const fmt = intent.action === 'add-quick-7z' ? '7z' : 'zip';
+      const targets = intent.targets?.length ? intent.targets : [intent.targetPath];
+      setOpenArchiveInfo(null, targetTid);
+      navigate(
+        { source: 'native', folderPath: parentDir, archivePath: undefined, archiveSubPath: '' },
+        targetTid
+      );
+      void handleQuickCompress(targets, fmt, 'native');
+      return;
+    }
+    if (intent.action === 'add') {
+      const incoming = intent.targets?.length ? intent.targets : [intent.targetPath];
+      setOpenArchiveInfo(null, targetTid);
+      navigate(
+        { source: 'native', folderPath: parentDir, archivePath: undefined, archiveSubPath: '' },
+        targetTid
+      );
+      setPendingAddPaths((prev) => {
+        if (modal.type === 'add' && prev && prev.length > 0) {
+          return Array.from(new Set([...prev, ...incoming]));
+        }
+        return incoming;
+      });
       setModal({ type: 'add' });
     }
   };
@@ -2709,50 +2858,84 @@ export default function App() {
     },
   ];
 
-  // Context menu items
+  // WinRAR-style context menu items (for folders, files, applications, and archives)
   const contextItems: MenuEntry[] = useMemo(() => {
     const r = contextMenu?.row;
     if (!r) {
       return [
-        { id: 'ctx-add', label: 'Add / Create Archive...', shortcut: 'Alt+A', onClick: () => setModal({ type: 'add' }) },
-        { id: 'ctx-open-pc', label: 'Open file from computer...', shortcut: 'Ctrl+O', onClick: () => fileInputRef.current?.click() },
-        { id: 'ctx-new-dir', label: 'New folder...', shortcut: 'Ctrl+Shift+N', onClick: () => { setNewFolderDraft(''); setModal({ type: 'newFolder' }); } },
+        { id: 'ctx-add', label: 'Add / Create Archive...', shortcut: 'Alt+A', primary: true, icon: <PackagePlus size={14} className="text-[var(--accent)]" />, onClick: () => setModal({ type: 'add' }) },
+        { id: 'ctx-open-pc', label: 'Open file from computer...', shortcut: 'Ctrl+O', icon: <FolderOpen size={14} />, onClick: () => fileInputRef.current?.click() },
+        { id: 'ctx-new-dir', label: 'New folder...', shortcut: 'Ctrl+Shift+N', icon: <FolderPlus size={14} />, onClick: () => { setNewFolderDraft(''); setModal({ type: 'newFolder' }); } },
         { id: 'ctx-sep', separator: true },
         { id: 'ctx-sel-all', label: 'Select all', shortcut: 'Ctrl+A', onClick: () => setSelectedIds(new Set(currentRows.map((x) => x.id))) },
       ];
     }
+
+    const isApp = !r.isDirectory && /\.(exe|msi|bat|cmd|ps1|com)$/i.test(r.name);
+    const stem = r.isDirectory ? r.name : getArchiveStem(r.name);
+    const openLabel = r.isDirectory
+      ? 'Open folder'
+      : r.isArchive
+        ? 'Open archive'
+        : isApp
+          ? 'Inspect / View binary'
+          : 'View file';
     const items: MenuEntry[] = [
-      { id: 'ctx-open', label: r.isDirectory ? 'Open folder' : r.isArchive ? 'Open archive' : 'View file', onClick: () => handleOpenRow(r) },
+      {
+        id: 'ctx-open',
+        label: openLabel,
+        primary: true,
+        icon: r.isDirectory ? <FolderOpen size={14} className="text-[#e3b35c]" /> : r.isArchive ? <Archive size={14} className="text-[var(--accent)]" /> : <Eye size={14} />,
+        onClick: () => handleOpenRow(r),
+      },
     ];
+
     if (r.isArchive && !location.archivePath) {
+      const subfolderDest = joinWindowsPath(location.folderPath, stem);
       items.push(
-        { id: 'ctx-ext-here', label: 'Extract Here', onClick: () => handleExtractArchive(r.keyPath, { destinationPath: location.folderPath, preserveFolders: true, overwrite: 'rename', selectedOnly: false, downloadToDisk: false }) },
-        { id: 'ctx-ext-to', label: 'Extract to Folder...', shortcut: 'Alt+E', onClick: () => setModal({ type: 'extract', targetArchivePath: r.keyPath }) },
-        { id: 'ctx-test', label: 'Test archive integrity', shortcut: 'Alt+T', onClick: () => handleTestArchive(r.keyPath) },
-        { id: 'ctx-convert', label: 'Convert archive...', shortcut: 'Alt+C', onClick: () => setModal({ type: 'convert', targetArchivePath: r.keyPath }) },
-        { id: 'ctx-split', label: 'Split into volumes...', onClick: () => setModal({ type: 'split', targetArchivePath: r.keyPath, archiveSize: r.size }) }
+        { id: 'ctx-sep-ext', separator: true },
+        { id: 'ctx-ext-to', label: 'Extract files...', shortcut: 'Alt+E', icon: <FolderOutput size={14} className="text-[var(--accent)]" />, onClick: () => setModal({ type: 'extract', targetArchivePath: r.keyPath }) },
+        { id: 'ctx-ext-here', label: 'Extract Here', icon: <FolderOutput size={14} />, onClick: () => handleExtractArchive(r.keyPath, { destinationPath: location.folderPath, preserveFolders: true, overwrite: 'rename', selectedOnly: false, downloadToDisk: false }) },
+        { id: 'ctx-ext-folder', label: `Extract to "${stem}\\"`, icon: <FolderOpen size={14} />, onClick: () => handleExtractArchive(r.keyPath, { destinationPath: subfolderDest, preserveFolders: true, overwrite: 'rename', selectedOnly: false, downloadToDisk: false }) },
+        { id: 'ctx-sep-tools', separator: true },
+        { id: 'ctx-test', label: 'Test archive', shortcut: 'Alt+T', icon: <ShieldCheck size={14} className="text-[#6cb88f]" />, onClick: () => handleTestArchive(r.keyPath) },
+        { id: 'ctx-add-to', label: 'Add to archive...', shortcut: 'Alt+A', icon: <PackagePlus size={14} />, onClick: () => setModal({ type: 'add' }) },
+        { id: 'ctx-convert', label: 'Convert archive...', shortcut: 'Alt+C', icon: <ArrowRightLeft size={14} />, onClick: () => setModal({ type: 'convert', targetArchivePath: r.keyPath }) },
+        { id: 'ctx-split', label: 'Split into volumes...', icon: <Layers size={14} />, onClick: () => setModal({ type: 'split', targetArchivePath: r.keyPath, archiveSize: r.size }) }
       );
-    } else if (location.archivePath && !r.isDirectory) {
-      items.push({
-        id: 'ctx-ext-sel',
-        label: 'Extract selected...',
-        onClick: () => setModal({ type: 'extract', targetArchivePath: location.archivePath! }),
-      });
-    } else if (!location.archivePath && !r.isArchive) {
-      items.push({ id: 'ctx-add-to', label: 'Add to Archive...', shortcut: 'Alt+A', onClick: () => setModal({ type: 'add' }) });
+    } else if (location.archivePath) {
+      items.push(
+        { id: 'ctx-sep-arc', separator: true },
+        {
+          id: 'ctx-ext-sel',
+          label: 'Extract selected...',
+          shortcut: 'Alt+E',
+          icon: <FolderOutput size={14} className="text-[var(--accent)]" />,
+          onClick: () => setModal({ type: 'extract', targetArchivePath: location.archivePath! }),
+        }
+      );
+    } else {
+      const quickBase = selectedRows.length > 1 ? 'Archive' : stem;
+      items.push(
+        { id: 'ctx-sep-add', separator: true },
+        { id: 'ctx-add-to', label: 'Add to archive...', shortcut: 'Alt+A', icon: <PackagePlus size={14} className="text-[var(--accent)]" />, onClick: () => setModal({ type: 'add' }) },
+        { id: 'ctx-add-zip', label: `Add to "${quickBase}.zip"`, icon: <Archive size={14} className="text-[var(--accent)]" />, onClick: () => void handleQuickCompress(r, 'zip') },
+        { id: 'ctx-add-7z', label: `Add to "${quickBase}.7z"`, icon: <Archive size={14} />, onClick: () => void handleQuickCompress(r, '7z') }
+      );
     }
+
     if (/\.part\d+$/i.test(r.name)) {
-      items.push({ id: 'ctx-merge', label: 'Merge volume parts', onClick: handleMergeVolumes });
+      items.push({ id: 'ctx-merge', label: 'Merge volume parts', icon: <Layers size={14} />, onClick: handleMergeVolumes });
     }
     items.push(
       { id: 'ctx-sep1', separator: true },
-      { id: 'ctx-dl', label: 'Download copy to PC', disabled: r.isDirectory, onClick: () => handleDownloadSelected(r) },
-      { id: 'ctx-info', label: 'Properties & Checksums', shortcut: 'Alt+I', onClick: () => handleShowInfo(r.keyPath) },
-      { id: 'ctx-rename', label: 'Rename', shortcut: 'F2', disabled: Boolean(location.archivePath && !canWriteCurrentArchive), onClick: () => startInlineRename(r) },
-      { id: 'ctx-del', label: 'Delete', shortcut: 'Del', disabled: Boolean(location.archivePath && !canWriteCurrentArchive), onClick: handleDelete }
+      { id: 'ctx-dl', label: 'Download copy to PC', disabled: r.isDirectory, icon: <Download size={14} />, onClick: () => handleDownloadSelected(r) },
+      { id: 'ctx-info', label: 'Properties & Checksums', shortcut: 'Alt+I', icon: <Info size={14} />, onClick: () => handleShowInfo(r.keyPath) },
+      { id: 'ctx-rename', label: 'Rename', shortcut: 'F2', disabled: Boolean(location.archivePath && !canWriteCurrentArchive), icon: <Pencil size={14} />, onClick: () => startInlineRename(r) },
+      { id: 'ctx-del', label: 'Delete', shortcut: 'Del', disabled: Boolean(location.archivePath && !canWriteCurrentArchive), icon: <Trash2 size={14} className="text-[#e07a7d]" />, onClick: handleDelete }
     );
     return items;
-  }, [canWriteCurrentArchive, contextMenu, currentRows, handleOpenRow, location, startInlineRename]);
+  }, [canWriteCurrentArchive, contextMenu, currentRows, handleOpenRow, location, selectedRows.length, startInlineRename]);
 
   const titleText = activeArchiveDisplayName
     ? `${activeArchiveDisplayName} - ${APP_NAME} v${APP_VERSION}`
@@ -3604,11 +3787,27 @@ export default function App() {
       {modal.type === 'settings' && (
         <SettingsDialog
           prefs={prefs}
+          isDesktop={isNativeDesktop}
           onResetWorkspace={handleResetSampleWorkspace}
-          onSave={(next) => {
+          onSyncWindowsMenu={async (menuItems) => {
+            if (!window.rjspDesktop?.syncWindowsContextMenu) return undefined;
+            const res = await window.rjspDesktop.syncWindowsContextMenu(menuItems);
+            flashNotice(res.message);
+            return res.message;
+          }}
+          onSave={async (next) => {
             setPrefs(next);
             savePreferences(next);
             setModal({ type: 'none' });
+            if (isNativeDesktop && window.rjspDesktop?.syncWindowsContextMenu) {
+              try {
+                const res = await window.rjspDesktop.syncWindowsContextMenu(next.contextMenuItems);
+                flashNotice(res.message || 'Settings & Explorer context menu saved');
+                return;
+              } catch {
+                // Fall back to standard notice if registry sync failed
+              }
+            }
             flashNotice('Settings saved');
           }}
           onClose={() => setModal({ type: 'none' })}

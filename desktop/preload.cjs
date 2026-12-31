@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('rjspDesktop', {
   isDesktop: true,
   platform: process.platform,
-  version: '1.2.0',
+  version: '1.3.0',
   minimize: () => ipcRenderer.send('rjsp:minimize'),
   maximize: () => ipcRenderer.send('rjsp:maximize'),
   close: () => ipcRenderer.send('rjsp:close'),
@@ -55,4 +55,6 @@ contextBridge.exposeInMainWorld('rjspDesktop', {
     ipcRenderer.invoke('rjsp:extract-buffer-native', filename, bytes, opts),
   convertBufferNative: (opts) => ipcRenderer.invoke('rjsp:convert-buffer-native', opts),
   runNativeBenchmark: () => ipcRenderer.invoke('rjsp:run-native-benchmark'),
+  syncWindowsContextMenu: (prefs) => ipcRenderer.invoke('rjsp:sync-windows-context-menu', prefs),
+  getWindowsContextMenuStatus: () => ipcRenderer.invoke('rjsp:get-windows-context-menu-status'),
 });

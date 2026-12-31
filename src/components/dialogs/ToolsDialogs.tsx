@@ -592,17 +592,23 @@ export function FormatsMatrixDialog({ onClose }: { onClose: () => void }) {
 /* ---------- Options & Windows Integration ---------- */
 export function SettingsDialog({
   prefs,
+  isDesktop = false,
   onSave,
   onResetWorkspace,
+  onSyncWindowsMenu,
   onClose,
 }: {
   prefs: AppPreferences;
+  isDesktop?: boolean;
   onSave: (next: AppPreferences) => void;
   onResetWorkspace?: () => void;
+  onSyncWindowsMenu?: (items: AppPreferences['contextMenuItems']) => Promise<string | void>;
   onClose: () => void;
 }) {
   const [tab, setTab] = useState<'appearance' | 'integration' | 'compression'>('appearance');
   const [draft, setDraft] = useState<AppPreferences>(prefs);
+  const [syncingMenu, setSyncingMenu] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
 
   const toggleAssoc = (ext: string) => {
     setDraft((d) => ({
@@ -798,22 +804,23 @@ export function SettingsDialog({
             </div>
             <div>
               <span className="block text-[12px] font-medium text-[var(--text-secondary)] mb-2">
-                Windows Explorer context menu &amp; shell items
+                Windows 10 / 11 Explorer cascading context menu (WinRAR-style)
               </span>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[12px] text-[var(--text-secondary)]">
                 {(
                   [
                     ['extractHere', 'Extract Here'],
-                    ['extractToFolder', 'Extract to Folder'],
-                    ['addToArchive', 'Add to Archive...'],
+                    ['extractToFolder', 'Extract files... / Extract to subfolder\\'],
+                    ['addToArchive', 'Add to archive... (.zip / .7z)'],
                     ['openWithManager', 'Open with RJSP Archive Manager'],
                     ['sendToMenu', 'Send To menu shortcut'],
+                    ['win11ClassicMenu', 'Win11: Show immediately (classic menu)'],
                   ] as const
                 ).map(([key, label]) => (
                   <label key={key} className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={draft.contextMenuItems[key]}
+                      checked={Boolean(draft.contextMenuItems[key])}
                       onChange={(e) =>
                         setDraft((d) => ({
                           ...d,
@@ -829,6 +836,35 @@ export function SettingsDialog({
                   </label>
                 ))}
               </div>
+              <div className="mt-3 p-2.5 rounded bg-[#1b1c20] border border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <span className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  Applies to files, folders, folder backgrounds, and applications (.exe) in Windows Explorer. On Windows 11 default mode, items appear under &ldquo;Show more options&rdquo; unless the classic menu option above is enabled.
+                </span>
+                {isDesktop && onSyncWindowsMenu && (
+                  <button
+                    type="button"
+                    disabled={syncingMenu}
+                    onClick={async () => {
+                      setSyncingMenu(true);
+                      setSyncStatus(null);
+                      try {
+                        const msg = await onSyncWindowsMenu(draft.contextMenuItems);
+                        setSyncStatus(msg || 'Windows Explorer context menu updated.');
+                      } catch (err) {
+                        setSyncStatus(err instanceof Error ? err.message : 'Unable to update registry.');
+                      } finally {
+                        setSyncingMenu(false);
+                      }
+                    }}
+                    className={`${btnSecondary} shrink-0`}
+                  >
+                    {syncingMenu ? 'Applying...' : 'Apply to Explorer Now'}
+                  </button>
+                )}
+              </div>
+              {syncStatus && (
+                <p className="mt-1.5 text-[11px] text-[var(--accent)]">{syncStatus}</p>
+              )}
             </div>
           </div>
         )}
