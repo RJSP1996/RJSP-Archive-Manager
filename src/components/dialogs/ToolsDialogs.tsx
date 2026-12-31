@@ -626,7 +626,7 @@ export function SettingsDialog({
               className={`${btnSecondary} mr-auto inline-flex items-center gap-1.5`}
             >
               <RotateCcw size={12} />
-              Reset Sample Workspace
+              Clear Workspace
             </button>
           )}
           <button type="button" onClick={onClose} className={btnSecondary}>

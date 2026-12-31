@@ -19,8 +19,8 @@ export function TitleBar({
 
   useEffect(() => {
     if (!desktop) return;
-    desktop.isMaximized().then(setIsMaximized).catch(() => {});
-    return desktop.onMaximizeChange(setIsMaximized);
+    desktop.isMaximized?.().then(setIsMaximized).catch(() => {});
+    return desktop.onMaximizeChange?.(setIsMaximized);
   }, [desktop]);
 
   const handleMinimize = () => {

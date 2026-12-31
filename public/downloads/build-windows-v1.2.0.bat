@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-set "APP_VERSION=1.1.0"
+set "APP_VERSION=1.2.0"
 title RJSP Archive Manager v%APP_VERSION% - Windows Installer Build Kit
 
 echo ========================================================================

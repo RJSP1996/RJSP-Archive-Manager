@@ -3,7 +3,7 @@ import type { VfsNode } from '../types/archive';
 const DB_NAME = 'rjsp-archive-manager-db';
 const DB_VERSION = 1;
 const STORE_NAME = 'workspace';
-const WORKSPACE_KEY = 'vfs-nodes-v1';
+const WORKSPACE_KEY = 'vfs-nodes-v2';
 
 interface PersistedWorkspaceRecord {
   key: string;

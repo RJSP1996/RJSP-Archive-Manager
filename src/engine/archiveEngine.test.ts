@@ -213,3 +213,17 @@ test('formatter helpers handle sizes, ratios, breadcrumbs, and folder listing', 
   assert.equal(children[0].name, 'docs');
   assert.equal(children[1].name, 'README.txt');
 });
+
+test('buildEmptyWorkspace provides clean startup with zero items inside Documents/Downloads/Desktop', async () => {
+  const { buildEmptyWorkspace, DEFAULT_FOLDER } = await import('./sampleWorkspace');
+  const nodes = buildEmptyWorkspace();
+  const docsItems = nodes.filter(
+    (n) => n.parentPath.replace(/\\+$/, '').toLowerCase() === DEFAULT_FOLDER.toLowerCase()
+  );
+  const downloadsItems = nodes.filter(
+    (n) => n.parentPath.replace(/\\+$/, '').toLowerCase() === 'c:\\users\\rjsp\\downloads'
+  );
+  assert.equal(docsItems.length, 0);
+  assert.equal(downloadsItems.length, 0);
+  assert.equal(nodes.filter((n) => !n.isDirectory || n.isArchive).length, 0);
+});

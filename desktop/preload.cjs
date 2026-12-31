@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('rjspDesktop', {
   isDesktop: true,
   platform: process.platform,
-  version: '1.1.0',
+  version: '1.2.0',
   minimize: () => ipcRenderer.send('rjsp:minimize'),
   maximize: () => ipcRenderer.send('rjsp:maximize'),
   close: () => ipcRenderer.send('rjsp:close'),
@@ -14,6 +14,18 @@ contextBridge.exposeInMainWorld('rjspDesktop', {
     ipcRenderer.on('rjsp:maximize-changed', listener);
     return () => ipcRenderer.removeListener('rjsp:maximize-changed', listener);
   },
+  getLaunchIntent: () => ipcRenderer.invoke('rjsp:get-launch-intent'),
+  onLaunchIntent: (cb) => {
+    const listener = (_evt, intent) => cb(intent);
+    ipcRenderer.on('rjsp:launch-intent', listener);
+    return () => ipcRenderer.removeListener('rjsp:launch-intent', listener);
+  },
+  onNativeProgress: (cb) => {
+    const listener = (_evt, payload) => cb(payload);
+    ipcRenderer.on('rjsp:native-progress', listener);
+    return () => ipcRenderer.removeListener('rjsp:native-progress', listener);
+  },
+  cancelNativeOp: () => ipcRenderer.invoke('rjsp:cancel-native-op'),
   selectFolder: () => ipcRenderer.invoke('rjsp:select-folder'),
   selectFiles: () => ipcRenderer.invoke('rjsp:select-files'),
   getSystemInfo: () => ipcRenderer.invoke('rjsp:system-info'),
@@ -31,6 +43,9 @@ contextBridge.exposeInMainWorld('rjspDesktop', {
   extractEntryBytesNative: (archivePath, entryPath, password) =>
     ipcRenderer.invoke('rjsp:extract-entry-bytes-native', archivePath, entryPath, password),
   createArchiveNative: (opts) => ipcRenderer.invoke('rjsp:create-archive-native', opts),
+  splitArchiveNative: (opts) => ipcRenderer.invoke('rjsp:split-archive-native', opts),
+  mergeVolumesNative: (opts) => ipcRenderer.invoke('rjsp:merge-volumes-native', opts),
+  protectArchiveNative: (opts) => ipcRenderer.invoke('rjsp:protect-archive-native', opts),
   testArchiveNative: (archivePath, password) =>
     ipcRenderer.invoke('rjsp:test-archive-native', archivePath, password),
   convertArchiveNative: (opts) => ipcRenderer.invoke('rjsp:convert-archive-native', opts),

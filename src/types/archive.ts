@@ -279,6 +279,19 @@ export interface NativeBenchmarkResult {
   cpuSummary: string;
 }
 
+export interface LaunchIntent {
+  action: 'open-archive' | 'open-folder' | 'extract-here' | 'extract-to' | 'add';
+  targetPath: string;
+  selectedFile?: string;
+  targets: string[];
+}
+
+export interface NativeProgressPayload {
+  stage: 'extract' | 'create';
+  percent: number;
+  currentFile: string;
+}
+
 export type DesktopBridge = {
   isDesktop: boolean;
   platform: string;
@@ -288,6 +301,10 @@ export type DesktopBridge = {
   close: () => void;
   isMaximized: () => Promise<boolean>;
   onMaximizeChange: (cb: (maximized: boolean) => void) => () => void;
+  getLaunchIntent?: () => Promise<LaunchIntent | null>;
+  onLaunchIntent?: (cb: (intent: LaunchIntent) => void) => () => void;
+  onNativeProgress?: (cb: (payload: NativeProgressPayload) => void) => () => void;
+  cancelNativeOp?: () => Promise<boolean>;
   selectFolder: () => Promise<string | null>;
   selectFiles: () => Promise<string[]>;
   getSystemInfo: () => Promise<{ hostname: string; platform: string; arch: string; appPath: string }>;
@@ -323,6 +340,21 @@ export type DesktopBridge = {
     solid?: boolean;
     splitSizeBytes?: number;
   }) => Promise<{ destArchivePath: string; engine: string }>;
+  splitArchiveNative?: (opts: {
+    sourcePath: string;
+    partBytes: number;
+    destDir?: string;
+  }) => Promise<{ partPaths: string[]; partCount: number; baseName: string }>;
+  mergeVolumesNative?: (opts: {
+    partPaths: string[];
+    destDir?: string;
+  }) => Promise<{ outputPath: string; filename: string; sizeBytes: number }>;
+  protectArchiveNative?: (opts: {
+    archivePath: string;
+    existingPassword?: string;
+    newPassword: string;
+    encryptionType?: 'aes-256' | 'zipcrypto';
+  }) => Promise<{ archivePath: string; encrypted: boolean; encryptionType: 'aes-256' | 'zipcrypto' }>;
   testArchiveNative?: (archivePath: string, password?: string) => Promise<TestArchiveResult>;
   convertArchiveNative?: (opts: {
     sourceArchivePath: string;

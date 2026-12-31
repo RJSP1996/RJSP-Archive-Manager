@@ -35,6 +35,8 @@ protocol.registerSchemesAsPrivileged([
 // Ensure crisp Windows taskbar identity & single instance
 app.setAppUserModelId('com.rjsp.archivemanager');
 
+let initialLaunchIntent = nativeEngine.parseLaunchArgs(process.argv);
+
 const STATE_FILE = () => path.join(app.getPath('userData'), 'window-state.json');
 
 function clamp(value, min, max) {
@@ -278,17 +280,38 @@ ipcMain.handle('rjsp:read-file-bytes', (_evt, filePath) =>
 ipcMain.handle('rjsp:write-file-bytes', (_evt, filePath, bytes) =>
   nativeEngine.writeFileBytes(filePath, bytes)
 );
+ipcMain.handle('rjsp:get-launch-intent', () => {
+  const intent = initialLaunchIntent;
+  initialLaunchIntent = null;
+  return intent;
+});
+ipcMain.handle('rjsp:cancel-native-op', () => nativeEngine.cancelActiveNativeOp());
 ipcMain.handle('rjsp:inspect-archive-native', (_evt, archivePath, password) =>
   nativeEngine.inspectArchiveNative(getCodecs(), archivePath, password)
 );
 ipcMain.handle('rjsp:extract-archive-native', (_evt, opts) =>
-  nativeEngine.extractArchiveNative(getCodecs(), opts)
+  nativeEngine.extractArchiveNative(getCodecs(), {
+    ...opts,
+    onProgress: (payload) => mainWindow?.webContents.send('rjsp:native-progress', payload),
+  })
 );
 ipcMain.handle('rjsp:extract-entry-bytes-native', (_evt, archivePath, entryPath, password) =>
   nativeEngine.extractEntryBytesNative(getCodecs(), archivePath, entryPath, password)
 );
 ipcMain.handle('rjsp:create-archive-native', (_evt, opts) =>
-  nativeEngine.createArchiveNative(getCodecs(), opts)
+  nativeEngine.createArchiveNative(getCodecs(), {
+    ...opts,
+    onProgress: (payload) => mainWindow?.webContents.send('rjsp:native-progress', payload),
+  })
+);
+ipcMain.handle('rjsp:split-archive-native', (_evt, opts) =>
+  nativeEngine.splitArchiveNative(opts)
+);
+ipcMain.handle('rjsp:merge-volumes-native', (_evt, opts) =>
+  nativeEngine.mergeVolumesNative(opts)
+);
+ipcMain.handle('rjsp:protect-archive-native', (_evt, opts) =>
+  nativeEngine.protectArchiveNative(getCodecs(), opts)
 );
 ipcMain.handle('rjsp:test-archive-native', (_evt, archivePath, password) =>
   nativeEngine.testArchiveNative(getCodecs(), archivePath, password)
@@ -313,10 +336,14 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_evt, commandLine) => {
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
+      const intent = nativeEngine.parseLaunchArgs(commandLine);
+      if (intent) {
+        mainWindow.webContents.send('rjsp:launch-intent', intent);
+      }
     }
   });
   app.whenReady().then(() => {

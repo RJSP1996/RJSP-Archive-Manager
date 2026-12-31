@@ -219,11 +219,11 @@ export function FolderTree({
         </div>
       </div>
 
-      {/* Sample Workspace Drive / Directory Tree */}
+      {/* Local Workspace Drive / Directory Tree */}
       <div className="mb-3">
         <div className="flex items-center gap-1.5 px-2 pb-1 text-[11px] font-semibold text-[var(--text-muted)]">
           <HardDrive size={11} />
-          <span>Sample Workspace</span>
+          <span>Workspace</span>
         </div>
         <div
           className={`flex items-center h-6 px-2 rounded-[4px] transition-colors ${
@@ -235,7 +235,7 @@ export function FolderTree({
           <button
             type="button"
             onClick={() => toggleExpand('C:\\')}
-            aria-label="Toggle Sample Workspace"
+            aria-label="Toggle Workspace"
             className="w-4 h-4 flex items-center justify-center shrink-0 mr-0.5 text-[var(--text-muted)]"
           >
             {expanded.has('C:\\') ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
@@ -246,18 +246,18 @@ export function FolderTree({
             className="flex items-center gap-1.5 flex-1 text-left text-[12px]"
           >
             <HardDrive size={13} className="text-[#91a4be] shrink-0" />
-            <span className="truncate">Sample Drive (C:)</span>
+            <span className="truncate">Local Drive (C:)</span>
           </button>
         </div>
         {expanded.has('C:\\') && renderFolderChildren('C:\\', 1)}
       </div>
 
-      {/* Archives quick list */}
+      {/* Archives quick list (shown only once user has archives in workspace) */}
       {archives.length > 0 && (
         <div>
           <div className="flex items-center gap-1.5 px-2 pb-1 text-[11px] font-semibold text-[var(--text-muted)]">
             <Archive size={11} />
-            <span>Sample Archives</span>
+            <span>Workspace Archives</span>
           </div>
           <div className="flex flex-col gap-0.5">
             {archives.slice(0, 8).map((arc) => {

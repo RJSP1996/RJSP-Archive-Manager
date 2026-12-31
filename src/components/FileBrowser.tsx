@@ -217,12 +217,12 @@ export function FileBrowser({
               </div>
             )}
 
-            {rows.map((row) => {
+            {rows.map((row, idx) => {
               const isSelected = selectedIds.has(row.id);
               const isRenaming = renamingKeyPath === row.keyPath;
               return (
                 <div
-                  key={row.id}
+                  key={row.id || `${row.keyPath}-${idx}`}
                   role="listitem"
                   aria-selected={isSelected}
                   tabIndex={0}

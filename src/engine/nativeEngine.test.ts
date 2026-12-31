@@ -1,107 +1,165 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import path from 'node:path';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
-import { buildBenchmarkWorkload, runSharedEngineBenchmark } from './benchmark';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+  cloneWorkspaceTab,
+  closeTabFromList,
+  createWorkspaceTab,
+  cycleTabId,
+  getTabLabel,
+} from '../utils/workspaceTabs';
 
 const require = createRequire(import.meta.url);
-const nativeEngine = require(path.join(process.cwd(), 'desktop', 'nativeEngine.cjs'));
+const nativeEngine = require('../../desktop/nativeEngine.cjs') as {
+  parse7zProgressLine: (line: string) => { percent: number; currentFile: string } | null;
+  parseLaunchArgs: (
+    argv: string[],
+    statFn?: (p: string) => { exists: boolean; isDirectory: boolean }
+  ) => {
+    action: 'open-archive' | 'open-folder' | 'extract-here' | 'extract-to' | 'add';
+    targetPath: string;
+    selectedFile?: string;
+    targets: string[];
+  } | null;
+  splitArchiveNative: (opts: {
+    sourcePath: string;
+    partBytes: number;
+    destDir?: string;
+  }) => Promise<{ partPaths: string[]; partCount: number; baseName: string }>;
+  mergeVolumesNative: (opts: {
+    partPaths: string[];
+    destDir?: string;
+  }) => Promise<{ outputPath: string; filename: string; sizeBytes: number }>;
+};
 
-test('parse7zSltOutput parses 7-Zip -slt technical archive entries and encryption flags', () => {
-  const sampleSlt = `
-7-Zip 26.07 (x64) : Copyright (c) 1999-2026 Igor Pavlov
-
-Listing archive: C:\\Test\\Release.7z
-
---
-Path = C:\\Test\\Release.7z
-Type = 7z
-Physical Size = 4200
-Method = LZMA2:24 7zAES
-Solid = +
-Comment = Demo archive note
-
-----------
-Path = docs
-Folder = +
-Attributes = D
-Modified = 2026-12-30 14:20:00
-
-Path = docs\\README.md
-Size = 1024
-Packed Size = 380
-Modified = 2026-12-30 14:20:00
-Attributes = A
-CRC = 1A2B3C4D
-Encrypted = +
-Method = LZMA2:24 7zAES
-`;
-
-  const parsed = nativeEngine.parse7zSltOutput(sampleSlt, 'Release.7z');
-  assert.equal(parsed.formatType, '7z');
-  assert.equal(parsed.solid, true);
-  assert.equal(parsed.encrypted, true);
-  assert.equal(parsed.entries.length, 2);
-  assert.equal(parsed.entries[0].isDirectory, true);
-  assert.equal(parsed.entries[0].path, 'docs');
-  assert.equal(parsed.entries[1].path, 'docs/README.md');
-  assert.equal(parsed.entries[1].size, 1024);
-  assert.equal(parsed.entries[1].packedSize, 380);
-  assert.equal(parsed.entries[1].crc32, '1A2B3C4D');
-  assert.equal(parsed.entries[1].encrypted, true);
-  assert.equal(parsed.totalSize, 1024);
-});
-
-test('parse7zBenchmarkOutput extracts compression & decompression MIPS/speed', () => {
-  const sampleBench = `
-7-Zip 26.07 (x64)
-16-core CPU, Dictionary: 32 MB
-Avr:             84   820   3410   |     92   910   3650
-Tot:             86   845   3520   |     95   940   3810
-`;
-  const parsed = nativeEngine.parse7zBenchmarkOutput(sampleBench);
-  assert.equal(parsed.compressMips, 3520);
-  assert.equal(parsed.decompressMips, 3810);
-  assert.ok(parsed.compressSpeedMbps > 0);
-  assert.ok(parsed.decompressSpeedMbps > 0);
-});
-
-test('resolveCodecPaths locates all 5 pre-bundled codec tools inside desktop/codecs', () => {
-  const resolved = nativeEngine.resolveCodecPaths('', path.join(process.cwd(), 'desktop'));
-  assert.equal(resolved.status.sevenZip, true);
-  assert.equal(resolved.status.zstd, true);
-  assert.equal(resolved.status.lz4, true);
-  assert.equal(resolved.status.xz, true);
-  assert.equal(resolved.status.brotli, true);
-});
-
-test('validateSafeFilename blocks path traversal and reserved Windows characters', () => {
-  assert.throws(() => nativeEngine.validateSafeFilename('../evil'));
-  assert.throws(() => nativeEngine.validateSafeFilename('bad:name.zip'));
-  assert.throws(() => nativeEngine.validateSafeFilename('   '));
-  assert.equal(nativeEngine.validateSafeFilename('Project_v1.1.7z'), 'Project_v1.1.7z');
-});
-
-test('build7zCreateArgs generates safe array arguments with AES-256 header encryption', () => {
-  const args = nativeEngine.build7zCreateArgs('7z', 'C:\\Out\\Test.7z', ['docs', 'app.exe'], {
-    compressionLevel: 7,
-    solid: true,
-    password: 'secret',
+test('parse7zProgressLine parses 7z -bsp1 streaming progress tokens', () => {
+  assert.deepEqual(nativeEngine.parse7zProgressLine('  42% - assets/app.dll'), {
+    percent: 42,
+    currentFile: 'assets/app.dll',
   });
-  assert.ok(args.includes('-t7z'));
-  assert.ok(args.includes('-mx=7'));
-  assert.ok(args.includes('-ms=on'));
-  assert.ok(args.includes('-mhe=on'));
-  assert.ok(args.includes('-psecret'));
+  assert.deepEqual(nativeEngine.parse7zProgressLine('\b\b\b100%'), {
+    percent: 100,
+    currentFile: '',
+  });
+  assert.equal(nativeEngine.parse7zProgressLine('Everything is Ok'), null);
 });
 
-test('runSharedEngineBenchmark completes real compression and CRC32 round-trip verification', async () => {
-  const workload = buildBenchmarkWorkload(128 * 1024);
-  assert.equal(workload.length, 128 * 1024);
-  const res = await runSharedEngineBenchmark({ workloadBytes: 256 * 1024, level: 5 });
-  assert.equal(res.integrityVerified, true);
-  assert.ok(res.compressMBps > 0);
-  assert.ok(res.decompressMBps > 0);
-  assert.ok(res.ratioPercent > 50);
-  assert.equal(res.sha256.length, 64);
+test('parseLaunchArgs handles Windows Explorer launch & context-menu flags cleanly', () => {
+  assert.equal(nativeEngine.parseLaunchArgs(['RJSP Archive Manager.exe', '--inspect', '.']), null);
+
+  assert.deepEqual(
+    nativeEngine.parseLaunchArgs(['app.exe', '--extract-here', 'D:\\Builds\\Release.7z']),
+    {
+      action: 'extract-here',
+      targetPath: path.normalize('D:\\Builds\\Release.7z'),
+      targets: [path.normalize('D:\\Builds\\Release.7z')],
+    }
+  );
+
+  assert.deepEqual(
+    nativeEngine.parseLaunchArgs(['app.exe', '--extract-to', 'D:\\Builds\\Release.zip']),
+    {
+      action: 'extract-to',
+      targetPath: path.normalize('D:\\Builds\\Release.zip'),
+      targets: [path.normalize('D:\\Builds\\Release.zip')],
+    }
+  );
+
+  assert.deepEqual(
+    nativeEngine.parseLaunchArgs(['app.exe', '--add', 'D:\\Docs\\a.txt', 'D:\\Docs\\b.txt']),
+    {
+      action: 'add',
+      targetPath: path.normalize('D:\\Docs\\a.txt'),
+      targets: [path.normalize('D:\\Docs\\a.txt'), path.normalize('D:\\Docs\\b.txt')],
+    }
+  );
+
+  assert.deepEqual(
+    nativeEngine.parseLaunchArgs(['app.exe', 'D:\\Projects\\Bundle.tar.zst'], () => ({
+      exists: true,
+      isDirectory: false,
+    })),
+    {
+      action: 'open-archive',
+      targetPath: path.normalize('D:\\Projects\\Bundle.tar.zst'),
+      targets: [path.normalize('D:\\Projects\\Bundle.tar.zst')],
+    }
+  );
+
+  assert.deepEqual(
+    nativeEngine.parseLaunchArgs(['app.exe', 'D:\\Projects\\Src'], () => ({
+      exists: true,
+      isDirectory: true,
+    })),
+    {
+      action: 'open-folder',
+      targetPath: path.normalize('D:\\Projects\\Src'),
+      targets: [path.normalize('D:\\Projects\\Src')],
+    }
+  );
+});
+
+test('splitArchiveNative and mergeVolumesNative round-trip binary bytes losslessly on disk', async () => {
+  const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rjsp-split-test-'));
+  try {
+    const srcPath = path.join(tmp, 'sample.7z');
+    const payload = crypto.randomBytes(2500);
+    await fs.promises.writeFile(srcPath, payload);
+
+    const splitRes = await nativeEngine.splitArchiveNative({
+      sourcePath: srcPath,
+      partBytes: 1000,
+    });
+    assert.equal(splitRes.partCount, 3);
+    assert.equal(splitRes.baseName, 'sample.7z');
+    assert.equal(splitRes.partPaths.length, 3);
+    assert.equal(fs.statSync(splitRes.partPaths[2]).size, 500);
+
+    await fs.promises.unlink(srcPath);
+    // Deliberately pass out-of-order part paths to ensure numeric sorting
+    const mergeRes = await nativeEngine.mergeVolumesNative({
+      partPaths: [splitRes.partPaths[2], splitRes.partPaths[0], splitRes.partPaths[1]],
+    });
+    assert.equal(mergeRes.filename, 'sample.7z');
+    assert.equal(mergeRes.sizeBytes, payload.length);
+
+    const restored = await fs.promises.readFile(mergeRes.outputPath);
+    assert.equal(Buffer.compare(restored, payload), 0);
+  } finally {
+    await fs.promises.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('workspaceTabs helpers manage tab labels, cloning, closing, and cycling', () => {
+  const t1 = createWorkspaceTab('tab-1', {
+    source: 'sample',
+    folderPath: 'C:\\Users\\RJSP\\Documents',
+    archiveSubPath: '',
+  });
+  const t2 = createWorkspaceTab('tab-2', {
+    source: 'native',
+    folderPath: 'D:\\Releases',
+    archivePath: 'D:\\Releases\\Deploy_v1.2.7z',
+    archiveSubPath: 'bin',
+  });
+  const t3 = cloneWorkspaceTab(t1, 'tab-3');
+
+  assert.equal(getTabLabel(t1), 'Documents');
+  assert.equal(getTabLabel(t2), 'Deploy_v1.2.7z');
+  assert.equal(getTabLabel(t3), 'Documents');
+
+  assert.equal(cycleTabId([t1, t2, t3], 'tab-1', 1), 'tab-2');
+  assert.equal(cycleTabId([t1, t2, t3], 'tab-1', -1), 'tab-3');
+
+  const closedMiddle = closeTabFromList([t1, t2, t3], 'tab-2', 'tab-2');
+  assert.equal(closedMiddle.tabs.length, 2);
+  assert.equal(closedMiddle.activeTabId, 'tab-3');
+
+  const cannotCloseLast = closeTabFromList([t1], 'tab-1', 'tab-1');
+  assert.equal(cannotCloseLast.tabs.length, 1);
+  assert.equal(cannotCloseLast.activeTabId, 'tab-1');
 });

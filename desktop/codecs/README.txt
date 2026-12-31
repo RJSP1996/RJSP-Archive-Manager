@@ -1,4 +1,4 @@
-RJSP Archive Manager v1.1.0 — Pre-Bundled Compression Engines & DLLs
+RJSP Archive Manager v1.2.0 — Pre-Bundled Compression Engines & DLLs
 ====================================================================
 
 This folder ships with official open-source Windows x64 compression engines

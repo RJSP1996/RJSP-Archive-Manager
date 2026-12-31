@@ -52,8 +52,23 @@ function makeFolderNode(parentPath: string, name: string, modified: number): Vfs
 }
 
 /**
- * Generates an authentic seeded Windows workspace containing real binary
- * ZIP, AES-256 encrypted ZIP, TAR.GZ, and TAR archives built on boot.
+ * Returns a clean empty directory structure with zero files, archives,
+ * or subfolders inside Documents/Downloads/Desktop on program startup.
+ */
+export function buildEmptyWorkspace(): VfsNode[] {
+  const now = Date.now();
+  return [
+    makeFolderNode('C:\\', 'Users', now),
+    makeFolderNode('C:\\Users', 'RJSP', now),
+    makeFolderNode('C:\\Users\\RJSP', 'Documents', now),
+    makeFolderNode('C:\\Users\\RJSP', 'Downloads', now),
+    makeFolderNode('C:\\Users\\RJSP', 'Desktop', now),
+  ];
+}
+
+/**
+ * Generates an optional demo workspace containing real binary
+ * ZIP, AES-256 encrypted ZIP, TAR.GZ, and TAR archives.
  */
 export async function buildInitialWorkspace(): Promise<VfsNode[]> {
   const now = new Date('2026-12-30T14:20:00Z').getTime();

@@ -1,4 +1,4 @@
-# RJSP Archive Manager v1.1.0 — Windows Desktop Build Kit
+# RJSP Archive Manager v1.2.0 — Windows Desktop Build Kit
 
 **Author:** RJSP (Rodney Jan S. Parian)  
 **Version:** `1.1.0`  

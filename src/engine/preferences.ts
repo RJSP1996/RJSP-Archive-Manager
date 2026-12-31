@@ -77,22 +77,17 @@ export const DEFAULT_PREFERENCES: AppPreferences = {
     openWithManager: true,
     sendToMenu: true,
   },
-  recentPaths: [
-    'C:\\Users\\RJSP\\Documents\\RJSP_Release_v2.5.zip',
-    'C:\\Users\\RJSP\\Documents\\Client_Backup_AES256.zip',
-    'C:\\Users\\RJSP\\Documents\\Build_Logs_Archive.tar.gz',
-  ],
+  recentPaths: [],
 };
 
 export const DEFAULT_FAVORITES: FavoriteItem[] = [
   { id: 'fav-docs', label: 'Documents', path: 'C:\\Users\\RJSP\\Documents', kind: 'folder' },
   { id: 'fav-dl', label: 'Downloads', path: 'C:\\Users\\RJSP\\Downloads', kind: 'folder' },
-  { id: 'fav-rel', label: 'Release Builds', path: 'C:\\Users\\RJSP\\Documents\\Release Builds', kind: 'folder' },
-  { id: 'fav-ext', label: 'Extracted', path: 'C:\\Users\\RJSP\\Documents\\Extracted', kind: 'folder' },
+  { id: 'fav-desk', label: 'Desktop', path: 'C:\\Users\\RJSP\\Desktop', kind: 'folder' },
 ];
 
-const PREF_KEY = 'rjsp_archive_manager_prefs_v1';
-const FAV_KEY = 'rjsp_archive_manager_favs_v1';
+const PREF_KEY = 'rjsp_archive_manager_prefs_v2';
+const FAV_KEY = 'rjsp_archive_manager_favs_v2';
 
 export function loadPreferences(): AppPreferences {
   try {

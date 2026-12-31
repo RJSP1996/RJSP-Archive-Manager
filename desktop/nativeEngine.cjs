@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 
 const execFileAsync = promisify(execFile);
@@ -376,8 +376,77 @@ function parseZstdListOutput(stdout, archivePath, compressedBytes) {
   };
 }
 
+let activeNativeChildProcess = null;
+
+function cancelActiveNativeOp() {
+  if (activeNativeChildProcess) {
+    try {
+      activeNativeChildProcess.kill('SIGKILL');
+      activeNativeChildProcess = null;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function parse7zProgressLine(line) {
+  if (!line || typeof line !== 'string') return null;
+  const match = line.match(/(\d{1,3})%\s*(?:-\s*(.*))?/);
+  if (!match) return null;
+  const pct = parseInt(match[1], 10);
+  if (Number.isNaN(pct)) return null;
+  return {
+    percent: Math.max(0, Math.min(100, pct)),
+    currentFile: (match[2] || '').trim(),
+  };
+}
+
+function parseLaunchArgs(argv, statFn) {
+  if (!Array.isArray(argv) || argv.length <= 1) return null;
+  const stat =
+    statFn ||
+    ((p) => {
+      try {
+        const st = fs.statSync(p);
+        return { exists: true, isDirectory: st.isDirectory() };
+      } catch {
+        return { exists: false, isDirectory: false };
+      }
+    });
+
+  const args = argv.slice(1).filter((a) => !a.startsWith('--inspect') && a !== '.');
+  if (args.length === 0) return null;
+
+  const flag = args[0];
+  if (flag === '--extract-here' && args[1]) {
+    const target = path.normalize(args[1]);
+    return { action: 'extract-here', targetPath: target, targets: [target] };
+  }
+  if (flag === '--extract-to' && args[1]) {
+    const target = path.normalize(args[1]);
+    return { action: 'extract-to', targetPath: target, targets: [target] };
+  }
+  if (flag === '--add' && args.length >= 2) {
+    const targets = args.slice(1).map((p) => path.normalize(p));
+    return { action: 'add', targetPath: targets[0], targets };
+  }
+
+  const first = path.normalize(args[0]);
+  const info = stat(first);
+  if (info.exists) {
+    if (info.isDirectory) {
+      return { action: 'open-folder', targetPath: first, targets: [first] };
+    }
+    return { action: 'open-archive', targetPath: first, targets: [first] };
+  }
+
+  return null;
+}
+
 async function runBinary(exePath, args, opts = {}) {
-  const { cwd, timeoutMs = 120000 } = opts;
+  const { cwd, timeoutMs = 120000, onProgress } = opts;
   if (!exePath || !fs.existsSync(exePath)) {
     throw new Error(`Required compression codec binary was not found: ${exePath || '(unconfigured)'}`);
   }
@@ -386,13 +455,58 @@ async function runBinary(exePath, args, opts = {}) {
     ...process.env,
     PATH: `${codecsDir}${path.delimiter}${process.env.PATH || ''}`,
   };
-  return execFileAsync(exePath, args, {
-    cwd,
-    env,
-    shell: false,
-    windowsHide: true,
-    timeout: timeoutMs,
-    maxBuffer: 32 * 1024 * 1024,
+
+  return new Promise((resolve, reject) => {
+    const cp = spawn(exePath, args, {
+      cwd,
+      env,
+      shell: false,
+      windowsHide: true,
+    });
+    activeNativeChildProcess = cp;
+
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      cp.kill('SIGKILL');
+      reject(new Error(`Operation timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    cp.stdout.on('data', (chunk) => {
+      const text = chunk.toString();
+      stdout += text;
+      if (onProgress) {
+        const prog = parse7zProgressLine(text);
+        if (prog) onProgress(prog);
+      }
+    });
+
+    cp.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+    });
+
+    cp.on('error', (err) => {
+      clearTimeout(timer);
+      if (activeNativeChildProcess === cp) activeNativeChildProcess = null;
+      reject(err);
+    });
+
+    cp.on('close', (code) => {
+      clearTimeout(timer);
+      if (activeNativeChildProcess === cp) activeNativeChildProcess = null;
+      if (timedOut) return;
+      if (code !== 0 && code !== null) {
+        const err = new Error(`Command failed with exit code ${code}: ${stderr || stdout}`);
+        err.code = code;
+        err.stdout = stdout;
+        err.stderr = stderr;
+        reject(err);
+      } else {
+        resolve({ stdout, stderr });
+      }
+    });
   });
 }
 
@@ -752,7 +866,7 @@ async function extractArchiveNative(codecs, opts) {
 
   if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
   const mode = opts.preserveFolders !== false ? 'x' : 'e';
-  const args = [mode, archivePath, `-o${destDir}`, '-sccUTF-8'];
+  const args = [mode, archivePath, `-o${destDir}`, '-sccUTF-8', '-bsp1'];
   if (opts.overwrite === 'skip') args.push('-aos');
   else if (opts.overwrite === 'rename') args.push('-aou');
   else args.push('-y');
@@ -766,7 +880,9 @@ async function extractArchiveNative(codecs, opts) {
   }
 
   try {
-    await runBinary(codecs.sevenZip, args);
+    await runBinary(codecs.sevenZip, args, {
+      onProgress: opts.onProgress ? (p) => opts.onProgress({ stage: 'extract', ...p }) : undefined,
+    });
     return { destDir, engine: path.basename(codecs.sevenZip) };
   } catch (err) {
     const msg = `${err?.stderr || ''} ${err?.message || ''}`;
@@ -898,7 +1014,10 @@ async function createArchiveNative(codecs, opts) {
 
   if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
   const args = build7zCreateArgs(format, destArchivePath, relSources, opts);
-  await runBinary(codecs.sevenZip, args, { cwd: commonCwd });
+  await runBinary(codecs.sevenZip, args, {
+    cwd: commonCwd,
+    onProgress: opts.onProgress ? (p) => opts.onProgress({ stage: 'create', ...p }) : undefined,
+  });
   return { destArchivePath, engine: path.basename(codecs.sevenZip) };
 }
 
@@ -1140,9 +1259,140 @@ async function extractBufferNative(codecs, filename, bytes, opts = {}) {
   }
 }
 
+async function splitArchiveNative(opts) {
+  const { sourcePath, partBytes, destDir } = opts;
+  const cleanSrc = path.normalize(sourcePath);
+  const stat = await fs.promises.stat(cleanSrc);
+  const baseName = path.basename(cleanSrc);
+  const targetDir = destDir ? path.normalize(destDir) : path.dirname(cleanSrc);
+
+  const partPaths = [];
+  const readStream = fs.createReadStream(cleanSrc, { highWaterMark: partBytes });
+
+  let partIdx = 1;
+  let currentPartStream = null;
+  let currentPartWritten = 0;
+
+  for await (const chunk of readStream) {
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (!currentPartStream || currentPartWritten >= partBytes) {
+        if (currentPartStream) {
+          currentPartStream.end();
+        }
+        const partFilename = `${baseName}.part${partIdx++}`;
+        const partPath = path.join(targetDir, partFilename);
+        partPaths.push(partPath);
+        currentPartStream = fs.createWriteStream(partPath);
+        currentPartWritten = 0;
+      }
+      const needed = partBytes - currentPartWritten;
+      const toWrite = chunk.slice(offset, offset + needed);
+      currentPartStream.write(toWrite);
+      currentPartWritten += toWrite.length;
+      offset += toWrite.length;
+    }
+  }
+  if (currentPartStream) {
+    await new Promise((resolve, reject) => {
+      currentPartStream.end(() => resolve());
+      currentPartStream.on('error', reject);
+    });
+  }
+
+  return { partPaths, partCount: partPaths.length, baseName };
+}
+
+async function mergeVolumesNative(opts) {
+  const { partPaths, destDir } = opts;
+  if (!partPaths || partPaths.length === 0) {
+    throw new Error('No part paths specified to merge');
+  }
+  const sorted = [...partPaths].sort((a, b) => {
+    const m1 = a.match(/\.part(\d+)$/i);
+    const m2 = b.match(/\.part(\d+)$/i);
+    const n1 = m1 ? parseInt(m1[1], 10) : 0;
+    const n2 = m2 ? parseInt(m2[1], 10) : 0;
+    return n1 - n2;
+  });
+
+  const firstPart = sorted[0];
+  const baseName = path.basename(firstPart).replace(/\.part\d+$/i, '');
+  const outDir = destDir ? path.normalize(destDir) : path.dirname(firstPart);
+  const outputPath = path.join(outDir, baseName);
+
+  const outStream = fs.createWriteStream(outputPath);
+  let sizeBytes = 0;
+
+  for (const part of sorted) {
+    await new Promise((resolve, reject) => {
+      const rs = fs.createReadStream(part);
+      rs.on('data', (c) => {
+        sizeBytes += c.length;
+      });
+      rs.pipe(outStream, { end: false });
+      rs.on('end', resolve);
+      rs.on('error', reject);
+    });
+  }
+  await new Promise((resolve, reject) => {
+    outStream.end(() => resolve());
+    outStream.on('error', reject);
+  });
+
+  return { outputPath, filename: baseName, sizeBytes };
+}
+
+async function protectArchiveNative(codecs, opts) {
+  const { archivePath, existingPassword, newPassword, encryptionType = 'aes-256' } = opts;
+  const cleanPath = path.normalize(archivePath);
+  const ext = path.extname(cleanPath).toLowerCase();
+  const format = ext === '.7z' ? '7z' : 'zip';
+
+  if (!codecs.sevenZip) {
+    throw new Error('7-Zip codec (7z.exe) is required for native archive encryption.');
+  }
+
+  const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rjsp-protect-'));
+  const stageDir = path.join(tmp, 'extracted');
+  await fs.promises.mkdir(stageDir, { recursive: true });
+
+  try {
+    const extractArgs = ['x', cleanPath, `-o${stageDir}`, '-y', '-bso0', '-bsp0'];
+    if (existingPassword) extractArgs.push(`-p${existingPassword}`);
+    await runBinary(codecs.sevenZip, extractArgs);
+
+    const tmpOut = path.join(tmp, `encrypted${ext}`);
+    const createArgs = ['a', tmpOut, path.join(stageDir, '*'), '-r', '-y', '-bso0', '-bsp0'];
+    if (format === '7z') {
+      createArgs.push('-t7z', '-mx=7', '-mhe=on');
+      if (newPassword) createArgs.push(`-p${newPassword}`);
+    } else {
+      createArgs.push('-tzip', '-mx=5');
+      if (encryptionType === 'aes-256') {
+        createArgs.push('-mem=AES256');
+      } else {
+        createArgs.push('-mem=ZipCrypto');
+      }
+      if (newPassword) createArgs.push(`-p${newPassword}`);
+    }
+
+    await runBinary(codecs.sevenZip, createArgs);
+    await fs.promises.copyFile(tmpOut, cleanPath);
+    return {
+      archivePath: cleanPath,
+      encrypted: Boolean(newPassword),
+      encryptionType,
+    };
+  } finally {
+    await fs.promises.rm(tmp, { recursive: true, force: true });
+  }
+}
+
 module.exports = {
   ARCHIVE_EXTENSIONS,
   build7zCreateArgs,
+  cancelActiveNativeOp,
   convertArchiveNative,
   convertBufferNative,
   createArchiveNative,
@@ -1156,15 +1406,20 @@ module.exports = {
   inspectBufferNative,
   isArchiveFilename,
   listDrives,
+  mergeVolumesNative,
   mkdir,
   parse7zBenchmarkOutput,
+  parse7zProgressLine,
   parse7zSltOutput,
+  parseLaunchArgs,
   parseZstdListOutput,
+  protectArchiveNative,
   readDir,
   readFileBytes,
   renamePath,
   resolveCodecPaths,
   runNativeBenchmark,
+  splitArchiveNative,
   testArchiveNative,
   validateFsPath,
   validateSafeFilename,
