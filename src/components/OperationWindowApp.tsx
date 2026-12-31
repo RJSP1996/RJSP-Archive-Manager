@@ -321,13 +321,28 @@ export default function OperationWindowApp() {
 
       if (intent.action === 'add-quick' || intent.action === 'add-quick-7z') {
         const fmt = intent.action === 'add-quick-7z' ? '7z' : 'zip';
-        const targets = intent.targets?.length ? intent.targets : [intent.targetPath];
+        const targets = (intent.targets?.length ? intent.targets : [intent.targetPath]).filter(
+          (p) => Boolean(p) && !p.startsWith('--')
+        );
+        if (targets.length === 0) {
+          closeWindow();
+          return;
+        }
         const firstName = targets[0].split(/[\\/]/).pop() ?? 'Archive';
         const stem =
           targets.length > 1
             ? 'Archive'
             : firstName.replace(/\.[^.]+$/, '') || firstName;
         const destFolder = getParentWindowsPath(targets[0]);
+        if (!destFolder) {
+          resizeWindow(460, 225, false);
+          setStage({
+            kind: 'error',
+            title: 'Compression Failed',
+            message: `Could not resolve parent folder for "${targets[0]}".`,
+          });
+          return;
+        }
         void runNativeCreate(targets, destFolder, {
           name: ensureTargetFilename(stem, fmt),
           format: fmt,
@@ -341,7 +356,13 @@ export default function OperationWindowApp() {
       }
 
       if (intent.action === 'add') {
-        const incoming = intent.targets?.length ? intent.targets : [intent.targetPath];
+        const incoming = (intent.targets?.length ? intent.targets : [intent.targetPath]).filter(
+          (p) => Boolean(p) && !p.startsWith('--')
+        );
+        if (incoming.length === 0) {
+          closeWindow();
+          return;
+        }
         setStage((prev) => {
           if (prev.kind === 'add-prompt') {
             return {

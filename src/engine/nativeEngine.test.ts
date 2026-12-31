@@ -53,6 +53,12 @@ const nativeEngine = require('../../desktop/nativeEngine.cjs') as {
     backgroundVerbs: Array<{ key: string; label: string; command: string }>;
   };
   isOperationLaunchIntent: (intent: { action?: string } | null | undefined) => boolean;
+  build7zCreateArgs: (
+    format: string,
+    destArchivePath: string,
+    sourceNames: string[],
+    opts?: { compressionLevel?: number; solid?: boolean }
+  ) => string[];
   mergeOperationIntents: <T extends { action: string; targetPath: string; targets: string[]; format?: 'zip' | '7z' }>(
     existing: T | null | undefined,
     incoming: T | null | undefined
@@ -204,6 +210,35 @@ test('parseLaunchArgs handles Windows Explorer launch & context-menu flags clean
       targets: [path.normalize('D:\\Apps\\Setup.exe')],
     }
   );
+
+  // Electron second-instance on Windows injects Chromium switches before/after user args
+  assert.deepEqual(
+    nativeEngine.parseLaunchArgs([
+      'app.exe',
+      '--allow-file-access-from-files',
+      '--add-quick',
+      '--original-process-start-time=13380000000000000',
+      'D:\\Apps\\vite.config.ts',
+    ]),
+    {
+      action: 'add-quick',
+      format: 'zip',
+      targetPath: path.normalize('D:\\Apps\\vite.config.ts'),
+      targets: [path.normalize('D:\\Apps\\vite.config.ts')],
+    }
+  );
+
+  // Flag-only launch without any file paths returns null cleanly
+  assert.equal(
+    nativeEngine.parseLaunchArgs(['app.exe', '--add-quick', '--allow-file-access-from-files']),
+    null
+  );
+
+  const createArgs = nativeEngine.build7zCreateArgs('zip', 'D:\\Apps\\Archive.zip', ['-lead.txt', 'b.txt']);
+  const sepIdx = createArgs.indexOf('--');
+  assert.ok(sepIdx > 0, 'build7zCreateArgs must pass -- before archive and source paths');
+  assert.equal(createArgs[sepIdx + 1], 'D:\\Apps\\Archive.zip');
+  assert.equal(createArgs[sepIdx + 2], '-lead.txt');
 
   assert.deepEqual(
     nativeEngine.parseLaunchArgs(['app.exe', '--add-quick-7z', 'D:\\Projects\\Folder']),

@@ -260,10 +260,17 @@ function createOperationWindow(intent) {
   });
 
   const winId = opWin.webContents.id;
+  const quickKey =
+    intent?.action === 'add-quick' || intent?.action === 'add-quick-7z'
+      ? `${intent.action}:${path.dirname(path.normalize(intent.targetPath || '')).toLowerCase()}`
+      : null;
+
   operationWindows.set(winId, {
     window: opWin,
     intent,
     awaitingAdd: intent?.action === 'add',
+    quickKey,
+    queuedTargets: [],
   });
 
   const bundledDir = path.join(__dirname, 'web');
@@ -311,10 +318,39 @@ function dispatchOperationIntent(intent) {
     return;
   }
 
-  // Coalesce multi-select Explorer quick-compress invocations into a single archive job
+  // Coalesce multi-select Explorer quick-compress invocations into ONE operation window
   if (intent.action === 'add-quick' || intent.action === 'add-quick-7z') {
+    const incomingQuickKey = `${intent.action}:${path.dirname(path.normalize(intent.targetPath || '')).toLowerCase()}`;
+
+    // If an operation window for this exact folder & quick-action is already active,
+    // queue any latecomer Explorer spawns directly onto it instead of opening a second window
+    for (const entry of operationWindows.values()) {
+      if (entry.quickKey === incomingQuickKey && !entry.window.isDestroyed()) {
+        const extra = Array.isArray(intent.targets) && intent.targets.length ? intent.targets : [intent.targetPath];
+        for (const p of extra) {
+          if (p && !entry.queuedTargets.includes(p)) {
+            entry.queuedTargets.push(p);
+          }
+        }
+        entry.intent = nativeEngine.mergeOperationIntents(entry.intent, intent);
+        return;
+      }
+    }
+
+    const flushBatch = (batch) => {
+      const finalIntent = batch.intent;
+      if (pendingQuickAdd === batch) pendingQuickAdd = null;
+      createOperationWindow(finalIntent);
+    };
+
     if (pendingQuickAdd && pendingQuickAdd.action === intent.action) {
       pendingQuickAdd.intent = nativeEngine.mergeOperationIntents(pendingQuickAdd.intent, intent);
+      const elapsed = Date.now() - pendingQuickAdd.startedAt;
+      if (elapsed < 2000) {
+        clearTimeout(pendingQuickAdd.timer);
+        const batch = pendingQuickAdd;
+        batch.timer = setTimeout(() => flushBatch(batch), 280);
+      }
       return;
     }
     if (pendingQuickAdd && pendingQuickAdd.timer) {
@@ -326,12 +362,10 @@ function dispatchOperationIntent(intent) {
     const batch = {
       action: intent.action,
       intent,
-      timer: setTimeout(() => {
-        const finalIntent = batch.intent;
-        if (pendingQuickAdd === batch) pendingQuickAdd = null;
-        createOperationWindow(finalIntent);
-      }, 100),
+      startedAt: Date.now(),
+      timer: null,
     };
+    batch.timer = setTimeout(() => flushBatch(batch), 280);
     pendingQuickAdd = batch;
     return;
   }
@@ -463,18 +497,44 @@ ipcMain.handle('rjsp:extract-archive-native', (evt, opts) =>
 ipcMain.handle('rjsp:extract-entry-bytes-native', (_evt, archivePath, entryPath, password) =>
   nativeEngine.extractEntryBytesNative(getCodecs(), archivePath, entryPath, password)
 );
-ipcMain.handle('rjsp:create-archive-native', (evt, opts) =>
-  nativeEngine.createArchiveNative(getCodecs(), {
+ipcMain.handle('rjsp:create-archive-native', async (evt, opts) => {
+  const sendProgress = (payload) => {
+    try {
+      if (!evt.sender.isDestroyed()) {
+        evt.sender.send('rjsp:native-progress', payload);
+      }
+    } catch {}
+  };
+  const result = await nativeEngine.createArchiveNative(getCodecs(), {
     ...opts,
-    onProgress: (payload) => {
-      try {
-        if (!evt.sender.isDestroyed()) {
-          evt.sender.send('rjsp:native-progress', payload);
-        }
-      } catch {}
-    },
-  })
-);
+    onProgress: sendProgress,
+  });
+
+  // Drain any late-arriving Explorer multi-select items queued onto this operation window
+  const opEntry = operationWindows.get(evt.sender.id);
+  const seen = new Set((opts.sourcePaths || []).map((p) => path.normalize(p).toLowerCase()));
+  while (opEntry && opEntry.queuedTargets && opEntry.queuedTargets.length > 0) {
+    const extraTargets = opEntry.queuedTargets.splice(0, opEntry.queuedTargets.length);
+    const fresh = [];
+    for (const p of extraTargets) {
+      const key = path.normalize(p).toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        fresh.push(p);
+      }
+    }
+    if (fresh.length > 0) {
+      await nativeEngine.createArchiveNative(getCodecs(), {
+        ...opts,
+        sourcePaths: fresh,
+        append: true,
+        onProgress: sendProgress,
+      });
+    }
+  }
+
+  return result;
+});
 ipcMain.handle('rjsp:split-archive-native', (_evt, opts) =>
   nativeEngine.splitArchiveNative(opts)
 );

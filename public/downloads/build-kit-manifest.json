@@ -2,13 +2,13 @@
   "version": "1.5.0",
   "productName": "RJSP Archive Manager",
   "author": "RJSP (Rodney Jan S. Parian)",
-  "builtAt": "2026-12-31T07:13:26.402Z",
+  "builtAt": "2026-12-31T07:46:12.632Z",
   "zip": {
     "filename": "RJSP-Archive-Manager-Build-Kit-v1.5.0.zip",
     "url": "/downloads/RJSP-Archive-Manager-Build-Kit-v1.5.0.zip",
-    "sizeBytes": 7641569,
-    "sha256": "C58C137F26243307741C3855A771355DAD94405F42B4A3D7D861193569A01669",
-    "fileCount": 110
+    "sizeBytes": 7742711,
+    "sha256": "0A99FE95F9E274F30CFE7679FD51A16529545513E2996B92599485764D126D2A",
+    "fileCount": 113
   },
   "bat": {
     "filename": "build-windows-v1.5.0.bat",

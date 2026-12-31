@@ -95,9 +95,12 @@ export function getFileTypeLabel(name: string, isDirectory: boolean): string {
 
 export function getParentWindowsPath(path: string): string {
   const clean = path.replace(/[\\/]+$/, '');
+  if (!clean) return '';
   if (/^[A-Za-z]:$/.test(clean)) return `${clean}\\`;
-  const idx = clean.lastIndexOf('\\');
-  if (idx <= 2) return `${clean.slice(0, 2)}\\`;
+  const idx = Math.max(clean.lastIndexOf('\\'), clean.lastIndexOf('/'));
+  if (idx < 0) return '';
+  if (idx === 0) return clean[0];
+  if (idx === 2 && /^[A-Za-z]:/.test(clean)) return `${clean.slice(0, 2)}\\`;
   return clean.slice(0, idx);
 }
 

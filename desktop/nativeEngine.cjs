@@ -129,7 +129,11 @@ function validateFsPath(targetPath) {
   if (!raw || raw.includes('\0')) {
     throw new Error('Invalid filesystem path.');
   }
-  return path.normalize(raw);
+  const normalized = path.normalize(raw);
+  if (/^[A-Za-z]:[\\/]$/.test(normalized) || normalized === '/' || normalized === '\\') {
+    return normalized;
+  }
+  return normalized.replace(/[\\/]+$/, '');
 }
 
 /**
@@ -456,6 +460,16 @@ function parse7zProgressLine(line) {
   return latest;
 }
 
+const LAUNCH_ACTION_MAP = {
+  '--extract-here': { action: 'extract-here', multi: false },
+  '--extract-to': { action: 'extract-to', multi: false },
+  '--extract-folder': { action: 'extract-folder', multi: false },
+  '--test': { action: 'test', multi: false },
+  '--add': { action: 'add', multi: true },
+  '--add-quick': { action: 'add-quick', format: 'zip', multi: true },
+  '--add-quick-7z': { action: 'add-quick-7z', format: '7z', multi: true },
+};
+
 function parseLaunchArgs(argv, statFn) {
   if (!Array.isArray(argv) || argv.length <= 1) return null;
   const stat =
@@ -469,40 +483,40 @@ function parseLaunchArgs(argv, statFn) {
       }
     });
 
-  const args = argv.slice(1).filter((a) => !a.startsWith('--inspect') && a !== '.');
-  if (args.length === 0) return null;
+  const rawArgs = argv.slice(1).filter((a) => typeof a === 'string' && a.trim() !== '' && a !== '.');
+  if (rawArgs.length === 0) return null;
 
-  const flag = args[0];
-  if (flag === '--extract-here' && args[1]) {
-    const target = path.normalize(args[1]);
-    return { action: 'extract-here', targetPath: target, targets: [target] };
-  }
-  if (flag === '--extract-to' && args[1]) {
-    const target = path.normalize(args[1]);
-    return { action: 'extract-to', targetPath: target, targets: [target] };
-  }
-  if (flag === '--extract-folder' && args[1]) {
-    const target = path.normalize(args[1]);
-    return { action: 'extract-folder', targetPath: target, targets: [target] };
-  }
-  if (flag === '--test' && args[1]) {
-    const target = path.normalize(args[1]);
-    return { action: 'test', targetPath: target, targets: [target] };
-  }
-  if (flag === '--add' && args.length >= 2) {
-    const targets = args.slice(1).map((p) => path.normalize(p));
-    return { action: 'add', targetPath: targets[0], targets };
-  }
-  if (flag === '--add-quick' && args.length >= 2) {
-    const targets = args.slice(1).map((p) => path.normalize(p));
-    return { action: 'add-quick', format: 'zip', targetPath: targets[0], targets };
-  }
-  if (flag === '--add-quick-7z' && args.length >= 2) {
-    const targets = args.slice(1).map((p) => path.normalize(p));
-    return { action: 'add-quick-7z', format: '7z', targetPath: targets[0], targets };
+  let actionFlag = null;
+  const pathArgs = [];
+
+  for (const arg of rawArgs) {
+    if (!actionFlag && Object.prototype.hasOwnProperty.call(LAUNCH_ACTION_MAP, arg)) {
+      actionFlag = arg;
+      continue;
+    }
+    // Strip Chromium / Electron / Windows COM switches injected on startup or second-instance
+    // (e.g. --allow-file-access-from-files, --original-process-start-time=..., -Embedding)
+    if (arg.startsWith('--') || /^-[A-Za-z0-9_-]+$/.test(arg)) {
+      continue;
+    }
+    pathArgs.push(arg);
   }
 
-  const first = path.normalize(args[0]);
+  if (actionFlag) {
+    if (pathArgs.length === 0) return null;
+    const spec = LAUNCH_ACTION_MAP[actionFlag];
+    if (!spec.multi) {
+      const target = path.normalize(pathArgs[0]);
+      return { action: spec.action, targetPath: target, targets: [target] };
+    }
+    const targets = Array.from(new Set(pathArgs.map((p) => path.normalize(p))));
+    const res = { action: spec.action, targetPath: targets[0], targets };
+    if (spec.format) res.format = spec.format;
+    return res;
+  }
+
+  if (pathArgs.length === 0) return null;
+  const first = path.normalize(pathArgs[0]);
   const info = stat(first);
   if (info.exists) {
     if (info.isDirectory) {
@@ -902,7 +916,7 @@ async function inspectArchiveNative(codecs, archivePath, password) {
   const args = ['l', '-slt', '-sccUTF-8'];
   if (password) args.push(`-p${password}`);
   else args.push('-p');
-  args.push(target);
+  args.push('--', target);
 
   try {
     const { stdout } = await runBinary(codecs.sevenZip, args);
@@ -1006,12 +1020,13 @@ async function extractArchiveNative(codecs, opts) {
   if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
   const mode = opts.preserveFolders !== false ? 'x' : 'e';
   const threads = getOptimalCodecThreads();
-  const args = [mode, archivePath, `-o${destDir}`, '-sccUTF-8', '-bso0', '-bsp1', `-mmt=${threads}`];
+  const args = [mode, `-o${destDir}`, '-sccUTF-8', '-bso0', '-bsp1', `-mmt=${threads}`];
   if (opts.overwrite === 'skip') args.push('-aos');
   else if (opts.overwrite === 'rename') args.push('-aou');
   else args.push('-y');
   if (opts.password) args.push(`-p${opts.password}`);
   else args.push('-p');
+  args.push('--', archivePath);
 
   if (Array.isArray(opts.selectedPaths) && opts.selectedPaths.length > 0) {
     for (const p of opts.selectedPaths) {
@@ -1086,14 +1101,49 @@ function build7zCreateArgs(format, destArchivePath, sourceNames, opts = {}) {
   if (opts.splitSizeBytes && opts.splitSizeBytes > 0) {
     args.push(`-v${Math.max(1024, Math.floor(opts.splitSizeBytes))}b`);
   }
-  args.push(destArchivePath, ...sourceNames);
+  args.push('--', destArchivePath, ...sourceNames);
   return args;
+}
+
+const activeArchiveLocks = new Map();
+
+async function withArchiveLock(archivePath, taskFn) {
+  const key = path.normalize(String(archivePath || '')).toLowerCase();
+  const prev = activeArchiveLocks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => current);
+  activeArchiveLocks.set(key, chained);
+  try {
+    await prev;
+    return await taskFn();
+  } finally {
+    release();
+    if (activeArchiveLocks.get(key) === chained) {
+      activeArchiveLocks.delete(key);
+    }
+  }
 }
 
 async function createArchiveNative(codecs, opts) {
   const destArchivePath = validateFsPath(opts.destArchivePath);
-  const sourcePaths = (opts.sourcePaths || []).map(validateFsPath);
+  if (!destArchivePath || destArchivePath.startsWith('-')) {
+    throw new Error(`Invalid destination archive path: ${destArchivePath}`);
+  }
+  return withArchiveLock(destArchivePath, () => createArchiveNativeUnlocked(codecs, destArchivePath, opts));
+}
+
+async function createArchiveNativeUnlocked(codecs, destArchivePath, opts) {
+  const rawSources = (opts.sourcePaths || []).filter(
+    (p) => typeof p === 'string' && p.trim() && !p.startsWith('--')
+  );
+  const sourcePaths = Array.from(new Set(rawSources.map(validateFsPath)));
   if (sourcePaths.length === 0) throw new Error('Select at least one file or folder.');
+  if (sourcePaths.some((p) => p.toLowerCase() === destArchivePath.toLowerCase())) {
+    throw new Error('Destination archive path cannot be the same as one of the selected source files.');
+  }
   const format = String(opts.format || detectFormatIdFromPath(destArchivePath)).toLowerCase();
   const level = Math.min(9, Math.max(0, Number(opts.compressionLevel ?? 5)));
   const threads = getOptimalCodecThreads();
@@ -1105,14 +1155,14 @@ async function createArchiveNative(codecs, opts) {
   };
 
   await fs.promises.mkdir(path.dirname(destArchivePath), { recursive: true });
-  if (fs.existsSync(destArchivePath)) {
+  if (!opts.append && fs.existsSync(destArchivePath)) {
     await fs.promises.unlink(destArchivePath);
   }
 
   const commonCwd = path.dirname(sourcePaths[0]);
   const relSources = sourcePaths.map((p) => {
     const rel = path.relative(commonCwd, p);
-    return rel && !rel.startsWith('..') ? rel : p;
+    return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : p;
   });
 
   if (['tgz', 'tbz2', 'txz', 'tzst'].includes(format)) {
@@ -1123,7 +1173,7 @@ async function createArchiveNative(codecs, opts) {
       emitProgress(5, 'Packing TAR container');
       await runBinary(
         codecs.sevenZip,
-        ['a', '-ttar', '-sccUTF-8', '-bso0', '-bsp1', '-y', tmpTar, ...relSources],
+        ['a', '-ttar', '-sccUTF-8', '-bso0', '-bsp1', '-y', '--', tmpTar, ...relSources],
         {
           cwd: commonCwd,
           timeoutMs: 0,
@@ -1261,9 +1311,10 @@ async function testArchiveNative(codecs, archivePath, password) {
 
   if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
   const info = await inspectArchiveNative(codecs, target, password);
-  const args = ['t', target, '-sccUTF-8', '-bso0', '-bsp1'];
+  const args = ['t', '-sccUTF-8', '-bso0', '-bsp1'];
   if (password) args.push(`-p${password}`);
   else args.push('-p');
+  args.push('--', target);
 
   await runBinary(codecs.sevenZip, args, { timeoutMs: 0 });
   const dur = Math.max(1, Date.now() - start);
