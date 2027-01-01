@@ -1769,69 +1769,187 @@ function psEscape(str) {
   return String(str || '').replace(/'/g, "''");
 }
 
-function buildContextMenuPowerShellScript(plan) {
+function regEscape(str) {
+  return String(str || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function getWinRegExePath() {
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR;
+  if (sysRoot) {
+    const full = path.join(sysRoot, 'System32', 'reg.exe');
+    if (fs.existsSync(full)) return full;
+  }
+  return 'reg.exe';
+}
+
+function sanitizeRegistryError(err) {
+  const raw = String((err && (err.stderr || err.message)) || err || 'Unknown registry error');
+  const withoutClixml = raw
+    .replace(/#< CLIXML[\s\S]*$/i, '')
+    .replace(/-EncodedCommand\s+[A-Za-z0-9+/=]+/gi, '-EncodedCommand <omitted>')
+    .replace(/\r?\n+/g, ' ')
+    .trim();
+  if (!withoutClixml) {
+    return 'Windows Registry update failed. Ensure your Windows account permits HKCU\\Software\\Classes edits.';
+  }
+  return withoutClixml.length > 220 ? `${withoutClixml.slice(0, 217)}...` : withoutClixml;
+}
+
+function buildWindowsContextMenuRegContent(plan) {
+  const exeName =
+    path.win32.basename(String(plan.exePath || '').replace(/\//g, '\\')) ||
+    'RJSP Archive Manager.exe';
   const lines = [
-    '$ErrorActionPreference = "Stop"',
-    'function Set-RegVerb($keyPath, $label, $icon, $cmd, $appliesTo, $sepBefore, $multiSelect) {',
-    '  New-Item -Path $keyPath -Force | Out-Null',
-    '  Set-ItemProperty -Path $keyPath -Name "MUIVerb" -Value $label -Type String',
-    '  Set-ItemProperty -Path $keyPath -Name "Icon" -Value $icon -Type String',
-    '  if ($appliesTo) { Set-ItemProperty -Path $keyPath -Name "AppliesTo" -Value $appliesTo -Type String }',
-    '  if ($sepBefore) { Set-ItemProperty -Path $keyPath -Name "CommandFlags" -Value 32 -Type DWord }',
-    '  if ($multiSelect) { Set-ItemProperty -Path $keyPath -Name "MultiSelectModel" -Value "Player" -Type String }',
-    '  $cmdKey = Join-Path $keyPath "command"',
-    '  New-Item -Path $cmdKey -Force | Out-Null',
-    '  Set-Item -Path $cmdKey -Value $cmd',
-    '}',
-    'function Reset-ParentMenu($basePath, $icon, $verbs) {',
-    '  if (Test-Path $basePath) { Remove-Item -Path $basePath -Recurse -Force }',
-    '  if ($verbs.Count -eq 0) { return }',
-    '  New-Item -Path $basePath -Force | Out-Null',
-    '  Set-ItemProperty -Path $basePath -Name "MUIVerb" -Value "RJSP Archive Manager" -Type String',
-    '  Set-ItemProperty -Path $basePath -Name "Icon" -Value $icon -Type String',
-    '  Set-ItemProperty -Path $basePath -Name "SubCommands" -Value "" -Type String',
-    '  Set-ItemProperty -Path $basePath -Name "MultiSelectModel" -Value "Player" -Type String',
-    '}',
-    'if (Test-Path "HKCU:\\Software\\Classes\\Directory\\shell\\RJSPAddToArchive") { Remove-Item -Path "HKCU:\\Software\\Classes\\Directory\\shell\\RJSPAddToArchive" -Recurse -Force }',
+    'Windows Registry Editor Version 5.00',
+    '',
+    '[-HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\RJSPArchiveManager]',
+    '[-HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\RJSPAddToArchive]',
+    '[-HKEY_CURRENT_USER\\Software\\Classes\\Directory\\shell\\RJSPArchiveManager]',
+    '[-HKEY_CURRENT_USER\\Software\\Classes\\Directory\\Background\\shell\\RJSPArchiveManager]',
+    '',
   ];
 
-  const emitSection = (baseRegPath, verbs) => {
-    lines.push(`$base = '${psEscape(baseRegPath)}'`);
-    lines.push(`Reset-ParentMenu $base '${psEscape(plan.iconVal)}' @(${verbs.length > 0 ? '1' : ''})`);
+  const emitSection = (baseSubKey, verbs) => {
+    if (!verbs || verbs.length === 0) return;
+    const fullBase = `HKEY_CURRENT_USER\\${baseSubKey}`;
+    lines.push(
+      `[${fullBase}]`,
+      '"MUIVerb"="RJSP Archive Manager"',
+      `"Icon"="${regEscape(plan.iconVal)}"`,
+      '"SubCommands"=""',
+      '"MultiSelectModel"="Player"',
+      ''
+    );
+
     for (const v of verbs) {
-      const subPath = `${baseRegPath}\\shell\\${v.key}`;
+      const verbKey = `${fullBase}\\shell\\${v.key}`;
       lines.push(
-        `Set-RegVerb '${psEscape(subPath)}' '${psEscape(v.label)}' '${psEscape(plan.iconVal)}' '${psEscape(v.command)}' '${psEscape(v.appliesTo || '')}' $${v.separatorBefore ? 'true' : 'false'} $${v.multiSelect ? 'true' : 'false'}`
+        `[${verbKey}]`,
+        `"MUIVerb"="${regEscape(v.label)}"`,
+        `"Icon"="${regEscape(plan.iconVal)}"`
+      );
+      if (v.appliesTo) {
+        lines.push(`"AppliesTo"="${regEscape(v.appliesTo)}"`);
+      }
+      if (v.separatorBefore) {
+        lines.push('"CommandFlags"=dword:00000020');
+      }
+      if (v.multiSelect) {
+        lines.push('"MultiSelectModel"="Player"');
+      }
+      lines.push(
+        '',
+        `[${verbKey}\\command]`,
+        `@="${regEscape(v.command)}"`,
+        ''
       );
     }
   };
 
-  emitSection('HKCU:\\Software\\Classes\\*\\shell\\RJSPArchiveManager', plan.fileVerbs);
-  emitSection('HKCU:\\Software\\Classes\\Directory\\shell\\RJSPArchiveManager', plan.folderVerbs);
-  emitSection('HKCU:\\Software\\Classes\\Directory\\Background\\shell\\RJSPArchiveManager', plan.backgroundVerbs);
+  emitSection('Software\\Classes\\*\\shell\\RJSPArchiveManager', plan.fileVerbs);
+  emitSection('Software\\Classes\\Directory\\shell\\RJSPArchiveManager', plan.folderVerbs);
+  emitSection('Software\\Classes\\Directory\\Background\\shell\\RJSPArchiveManager', plan.backgroundVerbs);
 
-  // Register Open With application entry
+  const appKey = `HKEY_CURRENT_USER\\Software\\Classes\\Applications\\${exeName}`;
   lines.push(
-    'New-Item -Path "HKCU:\\Software\\Classes\\Applications\\RJSP Archive Manager.exe\\DefaultIcon" -Force | Out-Null',
-    `Set-ItemProperty -Path "HKCU:\\Software\\Classes\\Applications\\RJSP Archive Manager.exe" -Name "FriendlyAppName" -Value "RJSP Archive Manager" -Type String`,
-    `Set-Item -Path "HKCU:\\Software\\Classes\\Applications\\RJSP Archive Manager.exe\\DefaultIcon" -Value '${psEscape(plan.iconVal)}'`,
-    'New-Item -Path "HKCU:\\Software\\Classes\\Applications\\RJSP Archive Manager.exe\\shell\\open\\command" -Force | Out-Null',
-    `Set-Item -Path "HKCU:\\Software\\Classes\\Applications\\RJSP Archive Manager.exe\\shell\\open\\command" -Value '"${psEscape(plan.exePath)}" "%1"'`
+    `[${appKey}]`,
+    '"FriendlyAppName"="RJSP Archive Manager"',
+    '',
+    `[${appKey}\\DefaultIcon]`,
+    `@="${regEscape(plan.iconVal)}"`,
+    '',
+    `[${appKey}\\shell\\open\\command]`,
+    `@="\\"${regEscape(plan.exePath)}\\" \\"%1\\""`,
+    ''
   );
 
-  // Optional Windows 11 Classic Full Context Menu toggle
   if (plan.prefs.win11ClassicMenu) {
     lines.push(
-      'New-Item -Path "HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32" -Force | Out-Null',
-      'Set-Item -Path "HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32" -Value ""'
+      '[HKEY_CURRENT_USER\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32]',
+      '@=""',
+      ''
     );
   } else {
     lines.push(
-      'if (Test-Path "HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}") { Remove-Item -Path "HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}" -Recurse -Force }'
+      '[-HKEY_CURRENT_USER\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}]',
+      ''
     );
   }
 
-  return lines.join('\n');
+  return lines.join('\r\n');
+}
+
+// .NET RegistryKey fallback script when reg.exe is blocked
+function buildContextMenuPowerShellScript(plan) {
+  const exeName =
+    path.win32.basename(String(plan.exePath || "").replace(/\//g, "\\")) ||
+    "RJSP Archive Manager.exe";
+  const lines = [
+    "$ErrorActionPreference = \"Stop\"",
+    "$hkcu = [Microsoft.Win32.Registry]::CurrentUser",
+    "function Remove-RegTree($subKey) {",
+    "  $existing = $hkcu.OpenSubKey($subKey, $false)",
+    "  if ($null -ne $existing) {",
+    "    $existing.Close()",
+    "    $hkcu.DeleteSubKeyTree($subKey, $false)",
+    "  }",
+    "}",
+    "function Set-RegVerb($subKey, $label, $icon, $cmd, $appliesTo, $sepBefore, $multiSelect) {",
+    "  $k = $hkcu.CreateSubKey($subKey, $true)",
+    "  $k.SetValue(\"MUIVerb\", $label, [Microsoft.Win32.RegistryValueKind]::String)",
+    "  $k.SetValue(\"Icon\", $icon, [Microsoft.Win32.RegistryValueKind]::String)",
+    "  if ($appliesTo) { $k.SetValue(\"AppliesTo\", $appliesTo, [Microsoft.Win32.RegistryValueKind]::String) }",
+    "  if ($sepBefore) { $k.SetValue(\"CommandFlags\", 32, [Microsoft.Win32.RegistryValueKind]::DWord) }",
+    "  if ($multiSelect) { $k.SetValue(\"MultiSelectModel\", \"Player\", [Microsoft.Win32.RegistryValueKind]::String) }",
+    "  $k.Close()",
+    "  $ck = $hkcu.CreateSubKey(\"$subKey\\command\", $true)",
+    "  $ck.SetValue(\"\", $cmd, [Microsoft.Win32.RegistryValueKind]::String)",
+    "  $ck.Close()",
+    "}",
+    "function Reset-ParentMenu($baseSubKey, $icon, $hasVerbs) {",
+    "  Remove-RegTree $baseSubKey",
+    "  if (-not $hasVerbs) { return }",
+    "  $pk = $hkcu.CreateSubKey($baseSubKey, $true)",
+    "  $pk.SetValue(\"MUIVerb\", \"RJSP Archive Manager\", [Microsoft.Win32.RegistryValueKind]::String)",
+    "  $pk.SetValue(\"Icon\", $icon, [Microsoft.Win32.RegistryValueKind]::String)",
+    "  $pk.SetValue(\"SubCommands\", \"\", [Microsoft.Win32.RegistryValueKind]::String)",
+    "  $pk.SetValue(\"MultiSelectModel\", \"Player\", [Microsoft.Win32.RegistryValueKind]::String)",
+    "  $pk.Close()",
+    "}",
+    "Remove-RegTree \"Software\\Classes\\Directory\\shell\\RJSPAddToArchive\"",
+  ];
+
+  const emitSection = (baseSubKey, verbs) => {
+    lines.push(`$base = '${psEscape(baseSubKey)}'`);
+    lines.push(`Reset-ParentMenu $base '${psEscape(plan.iconVal)}' $${verbs.length > 0 ? "true" : "false"}`);
+    for (const v of verbs) {
+      const subPath = `${baseSubKey}\\shell\\${v.key}`;
+      lines.push(
+        `Set-RegVerb '${psEscape(subPath)}' '${psEscape(v.label)}' '${psEscape(plan.iconVal)}' '${psEscape(v.command)}' '${psEscape(v.appliesTo || "")}' $${v.separatorBefore ? "true" : "false"} $${v.multiSelect ? "true" : "false"}`
+      );
+    }
+  };
+
+  emitSection("Software\\Classes\\*\\shell\\RJSPArchiveManager", plan.fileVerbs);
+  emitSection("Software\\Classes\\Directory\\shell\\RJSPArchiveManager", plan.folderVerbs);
+  emitSection("Software\\Classes\\Directory\\Background\\shell\\RJSPArchiveManager", plan.backgroundVerbs);
+
+  const appSubKey = `Software\\Classes\\Applications\\${exeName}`;
+  lines.push(
+    `$ak = $hkcu.CreateSubKey('${psEscape(appSubKey)}', $true); $ak.SetValue("FriendlyAppName", "RJSP Archive Manager", [Microsoft.Win32.RegistryValueKind]::String); $ak.Close()`,
+    `$aik = $hkcu.CreateSubKey('${psEscape(appSubKey)}\\DefaultIcon', $true); $aik.SetValue("", '${psEscape(plan.iconVal)}', [Microsoft.Win32.RegistryValueKind]::String); $aik.Close()`,
+    `$ack = $hkcu.CreateSubKey('${psEscape(appSubKey)}\\shell\\open\\command', $true); $ack.SetValue("", '"${psEscape(plan.exePath)}" "%1"', [Microsoft.Win32.RegistryValueKind]::String); $ack.Close()`
+  );
+
+  if (plan.prefs.win11ClassicMenu) {
+    lines.push(
+      "$wk = $hkcu.CreateSubKey(\"Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32\", $true); $wk.SetValue(\"\", \"\", [Microsoft.Win32.RegistryValueKind]::String); $wk.Close()"
+    );
+  } else {
+    lines.push("Remove-RegTree \"Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\"");
+  }
+
+  return lines.join("\n");
 }
 
 async function syncWindowsContextMenu(exePath, contextMenuPrefs = {}, shortcutHelper = null) {
@@ -1847,13 +1965,35 @@ async function syncWindowsContextMenu(exePath, contextMenuPrefs = {}, shortcutHe
     };
   }
 
-  const script = buildContextMenuPowerShellScript(plan);
-  const encoded = Buffer.from(script, 'utf16le').toString('base64');
-  await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-    { shell: false, windowsHide: true, timeout: 10000 }
-  );
+  const tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'rjsp-reg-'));
+  const regPath = path.join(tmpDir, 'context-menu.reg');
+  try {
+    const regContent = buildWindowsContextMenuRegContent(plan);
+    const utf16Bom = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(regContent, 'utf16le')]);
+    await fs.promises.writeFile(regPath, utf16Bom);
+
+    try {
+      await execFileAsync(getWinRegExePath(), ['import', regPath], {
+        shell: false,
+        windowsHide: true,
+        timeout: 10000,
+      });
+    } catch (regErr) {
+      const scriptPath = path.join(tmpDir, 'context-menu.ps1');
+      await fs.promises.writeFile(scriptPath, buildContextMenuPowerShellScript(plan), 'utf8');
+      try {
+        await execFileAsync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+          { shell: false, windowsHide: true, timeout: 10000 }
+        );
+      } catch (psErr) {
+        throw new Error(sanitizeRegistryError(psErr || regErr));
+      }
+    }
+  } finally {
+    await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
 
   // Sync SendTo shortcut
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
@@ -1884,36 +2024,42 @@ async function syncWindowsContextMenu(exePath, contextMenuPrefs = {}, shortcutHe
   };
 }
 
+async function queryWinRegKeyExists(keyPath) {
+  try {
+    await execFileAsync(getWinRegExePath(), ['query', keyPath], {
+      shell: false,
+      windowsHide: true,
+      timeout: 4000,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function getWindowsContextMenuStatus() {
   if (process.platform !== 'win32') {
     return { supported: false, registered: false, win11ClassicMenu: false };
   }
-  try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '@{ registered = (Test-Path "HKCU:\\Software\\Classes\\*\\shell\\RJSPArchiveManager\\shell"); win11ClassicMenu = (Test-Path "HKCU:\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32") } | ConvertTo-Json -Compress',
-      ],
-      { shell: false, windowsHide: true, timeout: 5000 }
-    );
-    const parsed = JSON.parse(stdout || '{}');
-    return {
-      supported: true,
-      registered: Boolean(parsed.registered),
-      win11ClassicMenu: Boolean(parsed.win11ClassicMenu),
-    };
-  } catch {
-    return { supported: true, registered: false, win11ClassicMenu: false };
-  }
+  const [registered, win11ClassicMenu] = await Promise.all([
+    queryWinRegKeyExists('HKCU\\Software\\Classes\\*\\shell\\RJSPArchiveManager\\shell'),
+    queryWinRegKeyExists(
+      'HKCU\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32'
+    ),
+  ]);
+  return {
+    supported: true,
+    registered,
+    win11ClassicMenu,
+  };
 }
 
 module.exports = {
   ARCHIVE_AQS_FILTER,
   ARCHIVE_EXTENSIONS,
   build7zCreateArgs,
+  buildContextMenuPowerShellScript,
+  buildWindowsContextMenuRegContent,
   buildWindowsContextMenuRegistryPlan,
   cancelActiveNativeOp,
   convertArchiveNative,
@@ -1946,6 +2092,7 @@ module.exports = {
   renamePath,
   resolveCodecPaths,
   runNativeBenchmark,
+  sanitizeRegistryError,
   splitArchiveNative,
   syncWindowsContextMenu,
   testArchiveNative,

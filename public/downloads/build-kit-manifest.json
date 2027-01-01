@@ -1,23 +1,23 @@
 {
-  "version": "1.5.0",
+  "version": "1.5.1",
   "productName": "RJSP Archive Manager",
   "author": "RJSP (Rodney Jan S. Parian)",
-  "builtAt": "2026-12-31T07:46:12.632Z",
+  "builtAt": "2027-01-01T15:19:26.437Z",
   "zip": {
-    "filename": "RJSP-Archive-Manager-Build-Kit-v1.5.0.zip",
-    "url": "/downloads/RJSP-Archive-Manager-Build-Kit-v1.5.0.zip",
-    "sizeBytes": 7742711,
-    "sha256": "0A99FE95F9E274F30CFE7679FD51A16529545513E2996B92599485764D126D2A",
-    "fileCount": 113
+    "filename": "RJSP-Archive-Manager-Build-Kit-v1.5.1.zip",
+    "url": "/downloads/RJSP-Archive-Manager-Build-Kit-v1.5.1.zip",
+    "sizeBytes": 7836315,
+    "sha256": "402C567A63869EE4C7858BB55362B7E9CE7F1C82D55B8CD2E7FC2D25C556A140",
+    "fileCount": 114
   },
   "bat": {
-    "filename": "build-windows-v1.5.0.bat",
-    "url": "/downloads/build-windows-v1.5.0.bat",
+    "filename": "build-windows-v1.5.1.bat",
+    "url": "/downloads/build-windows-v1.5.1.bat",
     "sizeBytes": 12895,
-    "sha256": "6FCDFA9AF0DDC8DFFAD15171E1D858E0C0FA9C2910247B6CC1DA7607F2526EE2"
+    "sha256": "986B9A76DD192A9D90F9BE107A97264318318973AEEC2489DF3F3B8112FD72C7"
   },
-  "installerFilename": "RJSP-Archive-Manager-Setup-1.5.0.exe",
-  "portableFilename": "RJSP-Archive-Manager-Portable-1.5.0.exe",
+  "installerFilename": "RJSP-Archive-Manager-Setup-1.5.1.exe",
+  "portableFilename": "RJSP-Archive-Manager-Portable-1.5.1.exe",
   "bundledCodecCount": 11,
   "includesPrebuiltDist": true
 }

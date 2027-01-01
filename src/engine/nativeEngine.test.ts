@@ -51,7 +51,11 @@ const nativeEngine = require('../../desktop/nativeEngine.cjs') as {
     fileVerbs: Array<{ key: string; label: string; command: string; appliesTo?: string; separatorBefore?: boolean }>;
     folderVerbs: Array<{ key: string; label: string; command: string; separatorBefore?: boolean }>;
     backgroundVerbs: Array<{ key: string; label: string; command: string }>;
+    prefs: { win11ClassicMenu: boolean; sendToMenu: boolean };
   };
+  buildWindowsContextMenuRegContent: (plan: unknown) => string;
+  buildContextMenuPowerShellScript: (plan: unknown) => string;
+  sanitizeRegistryError: (err: unknown) => string;
   isOperationLaunchIntent: (intent: { action?: string } | null | undefined) => boolean;
   build7zCreateArgs: (
     format: string,
@@ -306,6 +310,41 @@ test('buildWindowsContextMenuRegistryPlan generates WinRAR-style cascading verbs
   assert.ok(plan.folderVerbs.some((v) => v.label === 'Add to archive...'));
   assert.ok(plan.folderVerbs.some((v) => v.label === 'Open folder in RJSP Archive Manager'));
   assert.equal(plan.backgroundVerbs.length, 2);
+
+  // Verify generated .reg content uses Windows Registry Editor 5.00 CRLF syntax with literal * key and @="..." default values
+  const regText = nativeEngine.buildWindowsContextMenuRegContent(plan);
+  assert.ok(regText.startsWith('Windows Registry Editor Version 5.00\r\n'));
+  assert.ok(regText.includes('[-HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\RJSPArchiveManager]\r\n'));
+  assert.ok(regText.includes('[HKEY_CURRENT_USER\\Software\\Classes\\*\\shell\\RJSPArchiveManager\\shell\\03_ExtractHere\\command]\r\n'));
+  assert.ok(regText.includes('@="\\"C:\\\\Users\\\\RJSP\\\\AppData\\\\Local\\\\Programs\\\\RJSP Archive Manager\\\\RJSP Archive Manager.exe\\" --extract-here \\"%1\\""'));
+  assert.ok(regText.includes('"CommandFlags"=dword:00000020'));
+  assert.ok(regText.includes('[HKEY_CURRENT_USER\\Software\\Classes\\Applications\\RJSP Archive Manager.exe\\DefaultIcon]'));
+  assert.ok(regText.includes('[HKEY_CURRENT_USER\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\\InprocServer32]'));
+
+  const classicOffPlan = nativeEngine.buildWindowsContextMenuRegistryPlan(
+    'D:\\Portable\\RJSP-Portable.exe',
+    { extractHere: true, win11ClassicMenu: false }
+  );
+  const classicOffReg = nativeEngine.buildWindowsContextMenuRegContent(classicOffPlan);
+  assert.ok(classicOffReg.includes('[-HKEY_CURRENT_USER\\Software\\Classes\\CLSID\\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}]'));
+  assert.ok(classicOffReg.includes('[HKEY_CURRENT_USER\\Software\\Classes\\Applications\\RJSP-Portable.exe]'));
+
+  // Verify fallback PowerShell script uses .NET RegistryKey API (never Set-ItemProperty without -Name or HKCU:\*\* wildcard paths)
+  const psScript = nativeEngine.buildContextMenuPowerShellScript(plan);
+  assert.ok(psScript.includes('[Microsoft.Win32.Registry]::CurrentUser'));
+  assert.ok(psScript.includes('$ck.SetValue("", $cmd,'));
+  assert.equal(psScript.includes('Set-ItemProperty'), false);
+  assert.equal(psScript.includes('HKCU:\\Software\\Classes\\*'), false);
+
+  // Verify CLIXML and base64 EncodedCommand blobs are stripped cleanly from UI error text
+  const sanitized = nativeEngine.sanitizeRegistryError(
+    new Error(
+      'Command failed: powershell.exe -NoProfile -NonInteractive -EncodedCommand JABFAHIAcgBvAHIA #< CLIXML <Objs Version="1.1.0.1"></Objs>'
+    )
+  );
+  assert.equal(sanitized.includes('CLIXML'), false);
+  assert.equal(sanitized.includes('JABFAHIAcgBvAHIA'), false);
+  assert.ok(sanitized.includes('-EncodedCommand <omitted>'));
 });
 
 test('splitArchiveNative and mergeVolumesNative round-trip binary bytes losslessly on disk', async () => {

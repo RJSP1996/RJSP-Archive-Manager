@@ -608,7 +608,7 @@ export function SettingsDialog({
   const [tab, setTab] = useState<'appearance' | 'integration' | 'compression'>('appearance');
   const [draft, setDraft] = useState<AppPreferences>(prefs);
   const [syncingMenu, setSyncingMenu] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<{ text: string; isError: boolean } | null>(null);
 
   const toggleAssoc = (ext: string) => {
     setDraft((d) => ({
@@ -849,9 +849,21 @@ export function SettingsDialog({
                       setSyncStatus(null);
                       try {
                         const msg = await onSyncWindowsMenu(draft.contextMenuItems);
-                        setSyncStatus(msg || 'Windows Explorer context menu updated.');
+                        setSyncStatus({
+                          text: msg || 'Windows Explorer context menu updated.',
+                          isError: false,
+                        });
                       } catch (err) {
-                        setSyncStatus(err instanceof Error ? err.message : 'Unable to update registry.');
+                        const raw = err instanceof Error ? err.message : 'Unable to update registry.';
+                        const clean = raw
+                          .replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '')
+                          .replace(/#< CLIXML[\s\S]*$/i, '')
+                          .replace(/-EncodedCommand\s+[A-Za-z0-9+/=]+/gi, '')
+                          .trim();
+                        setSyncStatus({
+                          text: clean || 'Unable to update Windows Explorer registry.',
+                          isError: true,
+                        });
                       } finally {
                         setSyncingMenu(false);
                       }
@@ -863,7 +875,13 @@ export function SettingsDialog({
                 )}
               </div>
               {syncStatus && (
-                <p className="mt-1.5 text-[11px] text-[var(--accent)]">{syncStatus}</p>
+                <p
+                  className={`mt-1.5 text-[11px] ${
+                    syncStatus.isError ? 'text-red-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {syncStatus.text}
+                </p>
               )}
             </div>
           </div>

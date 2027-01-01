@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('rjspDesktop', {
   isDesktop: true,
   platform: process.platform,
-  version: '1.5.0',
+  version: '1.5.1',
   minimize: () => ipcRenderer.send('rjsp:minimize'),
   maximize: () => ipcRenderer.send('rjsp:maximize'),
   close: () => ipcRenderer.send('rjsp:close'),

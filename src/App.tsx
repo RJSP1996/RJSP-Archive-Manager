@@ -3889,8 +3889,18 @@ export default function App() {
                 const res = await window.rjspDesktop.syncWindowsContextMenu(next.contextMenuItems);
                 flashNotice(res.message || 'Settings & Explorer context menu saved');
                 return;
-              } catch {
-                // Fall back to standard notice if registry sync failed
+              } catch (err) {
+                const raw = err instanceof Error ? err.message : String(err || '');
+                const clean = raw
+                  .replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/i, '')
+                  .replace(/#< CLIXML[\s\S]*$/i, '')
+                  .trim();
+                flashNotice(
+                  clean
+                    ? `Settings saved, but Explorer sync failed: ${clean}`
+                    : 'Settings saved, but Explorer registry sync failed.'
+                );
+                return;
               }
             }
             flashNotice('Settings saved');
