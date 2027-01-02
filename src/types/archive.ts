@@ -331,7 +331,11 @@ export type DesktopBridge = {
   deletePaths?: (paths: string[]) => Promise<void>;
   readFileBytes?: (filePath: string) => Promise<Uint8Array>;
   writeFileBytes?: (filePath: string, bytes: Uint8Array) => Promise<string>;
-  inspectArchiveNative?: (archivePath: string, password?: string) => Promise<NativeInspectPayload>;
+  inspectArchiveNative?: (
+    archivePath: string,
+    password?: string,
+    opts?: { requirePassword?: boolean }
+  ) => Promise<NativeInspectPayload>;
   extractArchiveNative?: (opts: {
     archivePath: string;
     destDir: string;
@@ -381,7 +385,8 @@ export type DesktopBridge = {
   inspectBufferNative?: (
     filename: string,
     bytes: Uint8Array,
-    password?: string
+    password?: string,
+    opts?: { requirePassword?: boolean }
   ) => Promise<NativeInspectPayload>;
   extractBufferNative?: (
     filename: string,

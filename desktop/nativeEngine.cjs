@@ -183,8 +183,7 @@ function resolveCodecPaths(resourcesPath, desktopDir) {
  * Parses `7z l -slt -sccUTF-8` output into structured archive inspection entries and metadata.
  */
 function parse7zSltOutput(stdout, fallbackFilename = '') {
-  const normalized = String(stdout || '').replace(/\r\n/g, '\n');
-  const blocks = normalized.split(/\n{2,}/);
+  const text = String(stdout || '');
   const entries = [];
   let methodSummary = '';
   let formatType = '';
@@ -195,57 +194,57 @@ function parse7zSltOutput(stdout, fallbackFilename = '') {
   let totalPackedSize = 0;
 
   let passedListingHeader = false;
-  for (const rawBlock of blocks) {
-    const block = rawBlock.trim();
-    if (!block) continue;
+  let kv = null;
+  let lineStart = 0;
+  const len = text.length;
 
-    if (block.includes('----------')) {
-      passedListingHeader = true;
-      const lines = block.split('\n');
-      for (const line of lines) {
-        const eq = line.indexOf('=');
-        if (eq > 0) {
-          const k = line.slice(0, eq).trim();
-          const v = line.slice(eq + 1).trim();
-          if (k === 'Type') formatType = v;
-          if (k === 'Method') methodSummary = v;
-          if (k === 'Solid' && v === '+') solid = true;
-          if (k === 'Comment') comment = v;
-        }
-      }
-      // If Path = is also in the same block, strip up to ----------
-      const dashIdx = lines.findIndex((l) => l.startsWith('----------'));
-      if (dashIdx >= 0 && dashIdx < lines.length - 1) {
-        const afterDash = lines.slice(dashIdx + 1).join('\n').trim();
-        if (afterDash.includes('Path =')) {
-          const parsed = parse7zEntryBlock(afterDash);
-          if (parsed) entries.push(parsed);
-        }
-      }
-      continue;
+  const flushBlock = () => {
+    if (!kv || !kv.Path) {
+      kv = null;
+      return;
     }
-
-    const kv = {};
-    for (const line of block.split('\n')) {
-      const eq = line.indexOf('=');
-      if (eq > 0) {
-        kv[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
-      }
-    }
-
-    if (!passedListingHeader && kv.Path) {
+    if (!passedListingHeader) {
       if (kv.Type) formatType = kv.Type;
       if (kv.Method) methodSummary = kv.Method;
       if (kv.Solid === '+') solid = true;
       if (kv.Comment) comment = kv.Comment;
-      continue;
-    }
-
-    if (kv.Path) {
+    } else {
       const parsed = parse7zEntryBlockFromKv(kv);
       if (parsed) entries.push(parsed);
     }
+    kv = null;
+  };
+
+  while (lineStart <= len) {
+    let lineEnd = text.indexOf('\n', lineStart);
+    if (lineEnd === -1) lineEnd = len;
+    let line = text.slice(lineStart, lineEnd);
+    if (line.endsWith('\r')) line = line.slice(0, -1);
+    lineStart = lineEnd + 1;
+
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flushBlock();
+      continue;
+    }
+    if (trimmed.startsWith('----------')) {
+      if (kv && !passedListingHeader) {
+        if (kv.Type) formatType = kv.Type;
+        if (kv.Method) methodSummary = kv.Method;
+        if (kv.Solid === '+') solid = true;
+        if (kv.Comment) comment = kv.Comment;
+      }
+      passedListingHeader = true;
+      kv = null;
+      continue;
+    }
+    const eq = line.indexOf('=');
+    if (eq > 0) {
+      if (!kv) kv = {};
+      kv[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+    }
   }
+  flushBlock();
 
   for (const entry of entries) {
     if (entry.encrypted) anyEncrypted = true;
@@ -257,7 +256,10 @@ function parse7zSltOutput(stdout, fallbackFilename = '') {
 
   if (!methodSummary) {
     const methods = new Set(entries.map((e) => e.method).filter(Boolean));
-    methodSummary = methods.size > 0 ? [...methods].join(', ') : formatType || path.extname(fallbackFilename).slice(1).toUpperCase() || 'Archive';
+    methodSummary =
+      methods.size > 0
+        ? [...methods].join(', ')
+        : formatType || path.extname(fallbackFilename).slice(1).toUpperCase() || 'Archive';
   }
 
   return {
@@ -270,15 +272,6 @@ function parse7zSltOutput(stdout, fallbackFilename = '') {
     totalSize,
     totalPackedSize,
   };
-}
-
-function parse7zEntryBlock(block) {
-  const kv = {};
-  for (const line of block.split('\n')) {
-    const eq = line.indexOf('=');
-    if (eq > 0) kv[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
-  }
-  return kv.Path ? parse7zEntryBlockFromKv(kv) : null;
 }
 
 function parse7zEntryBlockFromKv(kv) {
@@ -716,7 +709,7 @@ async function readDir(dirPath) {
   const target = validateFsPath(dirPath);
   const dirents = await fs.promises.readdir(target, { withFileTypes: true });
   const items = [];
-  const BATCH_SIZE = 64;
+  const BATCH_SIZE = 128;
 
   for (let i = 0; i < dirents.length; i += BATCH_SIZE) {
     const chunk = dirents.slice(i, i + BATCH_SIZE);
@@ -823,7 +816,7 @@ function detectFormatIdFromPath(filePath) {
   return ext || 'zip';
 }
 
-async function inspectArchiveNative(codecs, archivePath, password) {
+async function inspectArchiveNative(codecs, archivePath, password, opts = {}) {
   const target = validateFsPath(archivePath);
   const st = await fs.promises.stat(target);
   const fmt = detectFormatIdFromPath(target);
@@ -933,6 +926,42 @@ async function inspectArchiveNative(codecs, archivePath, password) {
   try {
     const { stdout } = await runBinary(codecs.sevenZip, args);
     const parsed = parse7zSltOutput(stdout, target);
+
+    if (parsed.encrypted && opts && opts.requirePassword) {
+      if (!password) {
+        const pwErr = new Error('This archive is password-protected. Please enter the password to open it.');
+        pwErr.code = 'ARCHIVE_PASSWORD';
+        throw pwErr;
+      }
+      const smallestEncrypted = parsed.entries
+        .filter((e) => !e.isDirectory && e.encrypted)
+        .sort((a, b) => (a.packedSize || a.size) - (b.packedSize || b.size))[0];
+      const testArgs = [
+        't',
+        '-sccUTF-8',
+        '-bso0',
+        '-bsp0',
+        `-mmt=${getOptimalCodecThreads()}`,
+        `-p${password}`,
+        '--',
+        target,
+      ];
+      if (smallestEncrypted) {
+        testArgs.push(smallestEncrypted.path);
+      }
+      try {
+        await runBinary(codecs.sevenZip, testArgs);
+      } catch (verifyErr) {
+        const vMsg = `${verifyErr?.stderr || ''} ${verifyErr?.message || ''}`;
+        if (/wrong password|can not open encrypted|data error/i.test(vMsg)) {
+          const pwErr = new Error('Incorrect password for this encrypted archive.');
+          pwErr.code = 'ARCHIVE_PASSWORD';
+          throw pwErr;
+        }
+        throw verifyErr;
+      }
+    }
+
     return {
       formatId: fmt,
       formatLabel: `${parsed.formatType || fmt.toUpperCase()} Archive`,
@@ -946,9 +975,14 @@ async function inspectArchiveNative(codecs, archivePath, password) {
       methodSummary: parsed.methodSummary,
     };
   } catch (err) {
+    if (err && err.code === 'ARCHIVE_PASSWORD') throw err;
     const msg = `${err?.stderr || ''} ${err?.message || ''}`;
-    if (/wrong password|can not open encrypted/i.test(msg)) {
-      const pwErr = new Error('This archive is password-protected. Please enter the password.');
+    if (/wrong password|can not open encrypted|data error in encrypted/i.test(msg)) {
+      const pwErr = new Error(
+        password
+          ? 'Incorrect password for this encrypted archive.'
+          : 'This archive is password-protected. Please enter the password to open it.'
+      );
       pwErr.code = 'ARCHIVE_PASSWORD';
       throw pwErr;
     }
@@ -961,6 +995,7 @@ async function extractArchiveNative(codecs, opts) {
   const destDir = validateFsPath(opts.destDir);
   await fs.promises.mkdir(destDir, { recursive: true });
   const fmt = detectFormatIdFromPath(archivePath);
+  const threads = getOptimalCodecThreads();
 
   const emitProgress = (percent, currentFile) => {
     if (opts.onProgress) {
@@ -976,7 +1011,7 @@ async function extractArchiveNative(codecs, opts) {
       try {
         const tmpTar = path.join(tmp, 'payload.tar');
         emitProgress(10, `Decompressing ${base}`);
-        await runBinary(codecs.zstd, ['-d', '-f', archivePath, '-o', tmpTar], { timeoutMs: 0 });
+        await runBinary(codecs.zstd, ['-d', `-T${threads}`, '-f', archivePath, '-o', tmpTar], { timeoutMs: 0 });
         emitProgress(45, 'Unpacking TAR contents');
         await runBinary(
           codecs.sevenZip,
@@ -985,6 +1020,7 @@ async function extractArchiveNative(codecs, opts) {
             tmpTar,
             `-o${destDir}`,
             '-y',
+            `-mmt=${threads}`,
             '-sccUTF-8',
             '-bso0',
             '-bsp1',
@@ -1004,7 +1040,7 @@ async function extractArchiveNative(codecs, opts) {
     const outName = base.replace(/\.zst$/i, '') || 'extracted.bin';
     const outPath = path.join(destDir, outName);
     emitProgress(20, outName);
-    await runBinary(codecs.zstd, ['-d', '-f', archivePath, '-o', outPath], { timeoutMs: 0 });
+    await runBinary(codecs.zstd, ['-d', `-T${threads}`, '-f', archivePath, '-o', outPath], { timeoutMs: 0 });
     emitProgress(100, outName);
     return { destDir, engine: 'zstd.exe' };
   }
@@ -1031,7 +1067,6 @@ async function extractArchiveNative(codecs, opts) {
 
   if (!codecs.sevenZip) throw new Error('Bundled 7z.exe codec not found.');
   const mode = opts.preserveFolders !== false ? 'x' : 'e';
-  const threads = getOptimalCodecThreads();
   const args = [mode, `-o${destDir}`, '-sccUTF-8', '-bso0', '-bsp1', `-mmt=${threads}`];
   if (opts.overwrite === 'skip') args.push('-aos');
   else if (opts.overwrite === 'rename') args.push('-aou');
@@ -1448,13 +1483,13 @@ async function convertBufferNative(codecs, opts) {
   }
 }
 
-async function inspectBufferNative(codecs, filename, bytes, password) {
+async function inspectBufferNative(codecs, filename, bytes, password, opts = {}) {
   const tmp = await makeTempDir('rjsp-bufinsp-');
   try {
     const safeName = path.basename(String(filename || 'archive.7z')).replace(/[\\/:*?"<>|\0]/g, '_');
     const srcFile = path.join(tmp, safeName);
     await fs.promises.writeFile(srcFile, Buffer.from(bytes));
-    return await inspectArchiveNative(codecs, srcFile, password);
+    return await inspectArchiveNative(codecs, srcFile, password, opts);
   } finally {
     await fs.promises.rm(tmp, { recursive: true, force: true });
   }

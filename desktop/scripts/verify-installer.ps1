@@ -1,5 +1,5 @@
 param(
-  [string]$Version = "1.6.0"
+  [string]$Version = "1.7.0"
 )
 
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)

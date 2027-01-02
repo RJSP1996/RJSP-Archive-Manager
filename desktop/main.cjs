@@ -486,8 +486,8 @@ ipcMain.handle('rjsp:get-launch-intent', () => {
   return intent;
 });
 ipcMain.handle('rjsp:cancel-native-op', () => nativeEngine.cancelActiveNativeOp());
-ipcMain.handle('rjsp:inspect-archive-native', (_evt, archivePath, password) =>
-  nativeEngine.inspectArchiveNative(getCodecs(), archivePath, password)
+ipcMain.handle('rjsp:inspect-archive-native', (_evt, archivePath, password, opts) =>
+  nativeEngine.inspectArchiveNative(getCodecs(), archivePath, password, opts)
 );
 ipcMain.handle('rjsp:extract-archive-native', (evt, opts) =>
   nativeEngine.extractArchiveNative(getCodecs(), {
@@ -557,8 +557,8 @@ ipcMain.handle('rjsp:test-archive-native', (_evt, archivePath, password) =>
 ipcMain.handle('rjsp:convert-archive-native', (_evt, opts) =>
   nativeEngine.convertArchiveNative(getCodecs(), opts)
 );
-ipcMain.handle('rjsp:inspect-buffer-native', (_evt, filename, bytes, password) =>
-  nativeEngine.inspectBufferNative(getCodecs(), filename, bytes, password)
+ipcMain.handle('rjsp:inspect-buffer-native', (_evt, filename, bytes, password, opts) =>
+  nativeEngine.inspectBufferNative(getCodecs(), filename, bytes, password, opts)
 );
 ipcMain.handle('rjsp:extract-buffer-native', (_evt, filename, bytes, opts) =>
   nativeEngine.extractBufferNative(getCodecs(), filename, bytes, opts)

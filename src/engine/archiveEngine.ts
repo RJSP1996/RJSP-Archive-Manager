@@ -1,11 +1,11 @@
 import {
-  BlobReader,
   BlobWriter,
   TextReader,
   Uint8ArrayReader,
   Uint8ArrayWriter,
   ZipReader,
   ZipWriter,
+  configure,
   ERR_ENCRYPTED,
   ERR_INVALID_PASSWORD,
 } from '@zip.js/zip.js';
@@ -51,6 +51,54 @@ export class UnsupportedCodecError extends Error {
   }
 }
 
+export function getOptimalWebWorkerCount(): number {
+  const hw = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
+  // Reserve 1-2 hardware threads so browser UI & OS remain smooth
+  if (hw >= 8) return Math.min(4, hw - 2);
+  if (hw >= 4) return Math.max(1, hw - 1);
+  return 1;
+}
+
+configure({
+  useWebWorkers: typeof Worker !== 'undefined',
+  maxWorkers: getOptimalWebWorkerCount(),
+});
+
+function mapZipPasswordError(err: unknown, hasPassword: boolean): ArchivePasswordError | null {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (msg.includes(ERR_INVALID_PASSWORD) || msg.toLowerCase().includes('invalid password')) {
+    return new ArchivePasswordError('INVALID_PASSWORD', 'Incorrect password for this encrypted archive.');
+  }
+  if (msg.includes(ERR_ENCRYPTED) || msg.toLowerCase().includes('encrypted')) {
+    return hasPassword
+      ? new ArchivePasswordError('INVALID_PASSWORD', 'Incorrect password for this encrypted archive.')
+      : new ArchivePasswordError('ENCRYPTED', 'This archive is password-protected. Please enter the password.');
+  }
+  return null;
+}
+
+async function runWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const concurrency = Math.max(1, Math.min(limit, items.length));
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+
+  const runWorker = async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) return;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
+  return results;
+}
+
 function getBaseName(path: string): string {
   const clean = path.replace(/\/+$/, '');
   const idx = clean.lastIndexOf('/');
@@ -58,6 +106,13 @@ function getBaseName(path: string): string {
 }
 
 function toBlobPart(bytes: Uint8Array): ArrayBuffer {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return bytes.buffer;
+  }
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy.buffer;
@@ -94,7 +149,8 @@ function readZipComment(bytes: Uint8Array): string {
 export async function inspectArchive(
   filename: string,
   bytes: Uint8Array,
-  password?: string
+  password?: string,
+  options?: { requirePassword?: boolean }
 ): Promise<ArchiveInspectResult> {
   const detected = detectArchiveFormat(filename, bytes);
   const spec = detected.spec;
@@ -156,6 +212,36 @@ export async function inspectArchive(
           comment: e.comment || '',
         };
       });
+
+      if (anyEncrypted && options?.requirePassword) {
+        if (!password) {
+          throw new ArchivePasswordError(
+            'ENCRYPTED',
+            'This archive is password-protected. Please enter the password to open it.'
+          );
+        }
+        // Verify password instantly against the smallest encrypted file entry without full decompression
+        const encryptedCandidates = rawEntries
+          .filter((e): e is typeof e & { getData: NonNullable<unknown> } => !e.directory && e.encrypted && 'getData' in e && typeof e.getData === 'function')
+          .sort(
+            (a, b) =>
+              (a.compressedSize ?? a.uncompressedSize ?? 0) -
+              (b.compressedSize ?? b.uncompressedSize ?? 0)
+          );
+        const probeEntry = encryptedCandidates[0];
+        if (probeEntry && !probeEntry.directory) {
+          try {
+            await probeEntry.getData(new WritableStream(), {
+              password,
+              checkPasswordOnly: true,
+            });
+          } catch (err) {
+            const pwErr = mapZipPasswordError(err, true);
+            if (pwErr) throw pwErr;
+            throw err;
+          }
+        }
+      }
 
       return {
         format: detected,
@@ -290,13 +376,8 @@ export async function extractArchiveEntry(
           checkPasswordOnly: false,
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes(ERR_INVALID_PASSWORD) || msg.toLowerCase().includes('invalid password')) {
-          throw new ArchivePasswordError('INVALID_PASSWORD', 'Incorrect password for this encrypted archive.');
-        }
-        if (msg.includes(ERR_ENCRYPTED) || msg.toLowerCase().includes('encrypted')) {
-          throw new ArchivePasswordError('ENCRYPTED', 'This file is password-protected. Please enter the password.');
-        }
+        const pwErr = mapZipPasswordError(err, Boolean(password));
+        if (pwErr) throw pwErr;
         throw err;
       }
     } finally {
@@ -344,7 +425,7 @@ export async function extractAllEntries(
     });
     try {
       const entries = await reader.getEntries();
-      const results: ArchiveInputFile[] = [];
+      const filtered: Array<{ clean: string; entry: (typeof entries)[number] }> = [];
       for (const e of entries) {
         const clean = e.filename.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
         if (selectedPaths && selectedPaths.size > 0) {
@@ -353,37 +434,35 @@ export async function extractAllEntries(
           );
           if (!matched) continue;
         }
+        filtered.push({ clean, entry: e });
+      }
+
+      const concurrency = getOptimalWebWorkerCount();
+      return await runWithConcurrency(filtered, concurrency, async ({ clean, entry: e }) => {
         if (e.directory) {
-          results.push({
+          return {
             path: clean,
             data: new Uint8Array(0),
             isDirectory: true,
             modified: e.lastModDate?.getTime() ?? Date.now(),
-          });
-          continue;
+          };
         }
         try {
           const data = await e.getData!(new Uint8ArrayWriter(), {
             password: password || undefined,
           });
-          results.push({
+          return {
             path: clean,
             data,
             isDirectory: false,
             modified: e.lastModDate?.getTime() ?? Date.now(),
-          });
+          };
         } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes(ERR_INVALID_PASSWORD) || msg.toLowerCase().includes('invalid password')) {
-            throw new ArchivePasswordError('INVALID_PASSWORD', 'Incorrect password provided.');
-          }
-          if (msg.includes(ERR_ENCRYPTED) || msg.toLowerCase().includes('encrypted')) {
-            throw new ArchivePasswordError('ENCRYPTED', 'Password required to extract encrypted entries.');
-          }
+          const pwErr = mapZipPasswordError(err, Boolean(password));
+          if (pwErr) throw pwErr;
           throw err;
         }
-      }
-      return results;
+      });
     } finally {
       await reader.close();
     }
@@ -577,57 +656,102 @@ export async function testArchiveIntegrity(
   password?: string
 ): Promise<TestArchiveResult> {
   const start = performance.now();
-  const info = await inspectArchive(filename, bytes, password);
-  const files: TestFileResult[] = [];
-  let okCount = 0;
-  let errorCount = 0;
+  const detected = detectArchiveFormat(filename, bytes);
+  const spec = detected.spec;
+  const concurrency = getOptimalWebWorkerCount();
 
-  for (const entry of info.entries) {
-    if (entry.isDirectory) continue;
+  let formatLabel = spec.label;
+  let files: TestFileResult[] = [];
+
+  if (['zip', 'zipx', 'apk', 'jar', 'war', 'ear', 'epub'].includes(spec.id)) {
+    const reader = new ZipReader(new Uint8ArrayReader(bytes), {
+      password: password || undefined,
+    });
     try {
-      const data = await extractArchiveEntry(filename, bytes, entry.path, password);
-      const actualCrc = crc32Hex(data);
-      const sha256 = await sha256Hex(data);
-      const expectedCrc = entry.crc32 || actualCrc;
-      const match = expectedCrc === actualCrc;
-
-      if (match) {
-        okCount++;
-        files.push({
+      const rawEntries = (await reader.getEntries()).filter((e) => !e.directory);
+      files = await runWithConcurrency(rawEntries, concurrency, async (e): Promise<TestFileResult> => {
+        const cleanPath = e.filename.replace(/\\/g, '/').replace(/^\/+/, '');
+        const expectedCrc =
+          e.signature !== undefined
+            ? (e.signature >>> 0).toString(16).toUpperCase().padStart(8, '0')
+            : '';
+        try {
+          const data = await e.getData!(new Uint8ArrayWriter(), {
+            password: password || undefined,
+          });
+          const actualCrc = crc32Hex(data);
+          const sha256 = await sha256Hex(data);
+          const expected = expectedCrc || actualCrc;
+          const match = expected === actualCrc;
+          return {
+            path: cleanPath,
+            status: match ? 'ok' : 'corrupt',
+            expectedCrc32: expected,
+            actualCrc32: actualCrc,
+            sha256,
+            message: match ? 'OK' : 'CRC mismatch (data corrupted)',
+            size: data.length,
+          };
+        } catch (err) {
+          const pwErr = mapZipPasswordError(err, Boolean(password));
+          if (pwErr) {
+            return {
+              path: cleanPath,
+              status: 'encrypted',
+              expectedCrc32: expectedCrc || '????????',
+              actualCrc32: '--------',
+              sha256: '—',
+              message: pwErr.message,
+              size: e.uncompressedSize ?? 0,
+            };
+          }
+          return {
+            path: cleanPath,
+            status: 'corrupt',
+            expectedCrc32: expectedCrc || '????????',
+            actualCrc32: 'ERROR',
+            sha256: '—',
+            message: err instanceof Error ? err.message : 'Decompression error',
+            size: e.uncompressedSize ?? 0,
+          };
+        }
+      });
+    } finally {
+      await reader.close();
+    }
+  } else {
+    const info = await inspectArchive(filename, bytes, password);
+    formatLabel = info.format.spec.label;
+    const fileEntries = info.entries.filter((e) => !e.isDirectory);
+    files = await runWithConcurrency(fileEntries, concurrency, async (entry): Promise<TestFileResult> => {
+      try {
+        const data = entry.data ?? (await extractArchiveEntry(filename, bytes, entry.path, password));
+        const actualCrc = crc32Hex(data);
+        const sha256 = await sha256Hex(data);
+        const expectedCrc = entry.crc32 || actualCrc;
+        const match = expectedCrc === actualCrc;
+        return {
           path: entry.path,
-          status: 'ok',
+          status: match ? 'ok' : 'corrupt',
           expectedCrc32: expectedCrc,
           actualCrc32: actualCrc,
           sha256,
-          message: 'OK',
+          message: match ? 'OK' : 'CRC mismatch (data corrupted)',
           size: data.length,
-        });
-      } else {
-        errorCount++;
-        files.push({
-          path: entry.path,
-          status: 'corrupt',
-          expectedCrc32: expectedCrc,
-          actualCrc32: actualCrc,
-          sha256,
-          message: 'CRC mismatch (data corrupted)',
-          size: data.length,
-        });
-      }
-    } catch (err) {
-      errorCount++;
-      if (err instanceof ArchivePasswordError) {
-        files.push({
-          path: entry.path,
-          status: 'encrypted',
-          expectedCrc32: entry.crc32 || '????????',
-          actualCrc32: '--------',
-          sha256: '—',
-          message: err.message,
-          size: entry.size,
-        });
-      } else {
-        files.push({
+        };
+      } catch (err) {
+        if (err instanceof ArchivePasswordError) {
+          return {
+            path: entry.path,
+            status: 'encrypted',
+            expectedCrc32: entry.crc32 || '????????',
+            actualCrc32: '--------',
+            sha256: '—',
+            message: err.message,
+            size: entry.size,
+          };
+        }
+        return {
           path: entry.path,
           status: 'corrupt',
           expectedCrc32: entry.crc32 || '????????',
@@ -635,9 +759,16 @@ export async function testArchiveIntegrity(
           sha256: '—',
           message: err instanceof Error ? err.message : 'Decompression error',
           size: entry.size,
-        });
+        };
       }
-    }
+    });
+  }
+
+  let okCount = 0;
+  let errorCount = 0;
+  for (const f of files) {
+    if (f.status === 'ok') okCount++;
+    else errorCount++;
   }
 
   const durationMs = Math.max(1, Math.round(performance.now() - start));
@@ -648,7 +779,7 @@ export async function testArchiveIntegrity(
 
   return {
     archiveName: filename,
-    formatLabel: info.format.spec.label,
+    formatLabel,
     testedCount: okCount + errorCount,
     okCount,
     errorCount,

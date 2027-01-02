@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Eye, EyeOff, FolderOpen, Pause, Play } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Eye, EyeOff, FolderOpen, Loader2, Lock, Pause, Play } from 'lucide-react';
 import { ModalFrame } from '../ModalFrame';
 import { formatBytes, formatDuration } from '../../utils/formatters';
 import type {
@@ -602,65 +602,146 @@ export function ProgressDialog({
 export function PasswordPromptDialog({
   archiveName,
   errorMessage,
+  actionLabel = 'access',
   onClose,
   onSubmit,
 }: {
   archiveName: string;
   errorMessage?: string;
+  actionLabel?: 'open' | 'extract' | 'test' | 'access';
   onClose: () => void;
-  onSubmit: (password: string) => void;
+  onSubmit: (password: string) => Promise<void> | void;
 }) {
   const [pw, setPw] = useState('');
   const [show, setShow] = useState(false);
+  const [capsLockOn, setCapsLockOn] = useState(false);
+  const [localError, setLocalError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setLocalError('');
+    if (errorMessage) {
+      setSubmitting(false);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      });
+    }
+  }, [errorMessage]);
+
+  const handleKeyState = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (typeof e.getModifierState === 'function') {
+      setCapsLockOn(e.getModifierState('CapsLock'));
+    }
+  };
+
+  const handleFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    if (!pw) {
+      setLocalError('Please enter the archive password.');
+      inputRef.current?.focus();
+      return;
+    }
+    setLocalError('');
+    setSubmitting(true);
+    try {
+      await onSubmit(pw);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const displayError = localError || errorMessage;
+  const actionVerb =
+    actionLabel === 'extract'
+      ? 'extract encrypted files from'
+      : actionLabel === 'test'
+        ? 'verify encrypted contents of'
+        : 'unlock and view the contents of';
 
   return (
     <ModalFrame
       title="Enter Password"
       subtitle={`Encrypted archive: ${archiveName}`}
-      widthClass="max-w-[400px]"
+      widthClass="max-w-[420px]"
       onClose={onClose}
       footer={
         <>
-          <button type="button" onClick={onClose} className={btnSecondary}>
+          <button type="button" onClick={onClose} disabled={submitting} className={btnSecondary}>
             Cancel
           </button>
-          <button type="submit" form="pw-form" className={btnPrimary}>
-            Unlock
+          <button type="submit" form="pw-form" disabled={submitting} className={btnPrimary}>
+            <span className="inline-flex items-center gap-1.5">
+              {submitting && <Loader2 size={12} className="animate-spin" />}
+              {submitting ? 'Unlocking...' : 'Unlock'}
+            </span>
           </button>
         </>
       }
     >
-      <form
-        id="pw-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onSubmit(pw);
-        }}
-        className="space-y-3"
-      >
-        <p className="text-[12px] text-[var(--text-secondary)]">
-          Enter the decryption password to open or extract encrypted entries.
-        </p>
-        <div className="relative">
-          <input
-            type={show ? 'text' : 'password'}
-            value={pw}
-            onChange={(e) => setPw(e.target.value)}
-            autoFocus
-            placeholder="Password..."
-            aria-label="Decryption password"
-            className={`${inputCls} pr-9`}
-          />
-          <button
-            type="button"
-            onClick={() => setShow((s) => !s)}
-            aria-label="Show password"
-            className="absolute right-2 top-2 text-[var(--text-muted)] hover:text-white"
-          >
-            {show ? <EyeOff size={14} /> : <Eye size={14} />}
-          </button>
+      <form id="pw-form" onSubmit={handleFormSubmit} className="space-y-3">
+        <div className="flex items-start gap-2.5 p-2.5 rounded-md bg-[#1e2024] border border-[var(--border-subtle)]">
+          <div className="flex items-center justify-center w-8 h-8 rounded bg-[#27292e] border border-[var(--border-subtle)] text-[var(--accent)] shrink-0">
+            <Lock size={15} />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[12px] text-[var(--text-primary)] leading-snug">
+              Enter the password to {actionVerb}{' '}
+              <span className="font-semibold text-white font-mono-tabular break-all">{archiveName}</span>.
+            </p>
+            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+              Passwords are case-sensitive and kept only for this session.
+            </p>
+          </div>
         </div>
-        {errorMessage && <p className="text-[12px] text-[#f08080]">{errorMessage}</p>}
+
+        <div>
+          <label htmlFor="archive-unlock-pw" className={labelCls}>
+            Password
+          </label>
+          <div className="relative">
+            <input
+              ref={inputRef}
+              id="archive-unlock-pw"
+              type={show ? 'text' : 'password'}
+              value={pw}
+              onChange={(e) => {
+                setPw(e.target.value);
+                if (localError) setLocalError('');
+              }}
+              onKeyDown={handleKeyState}
+              onKeyUp={handleKeyState}
+              autoFocus
+              disabled={submitting}
+              placeholder="Enter archive password..."
+              aria-label="Decryption password"
+              className={`${inputCls} pr-9`}
+            />
+            <button
+              type="button"
+              onClick={() => setShow((s) => !s)}
+              aria-label={show ? 'Hide password' : 'Show password'}
+              className="absolute right-2 top-2 text-[var(--text-muted)] hover:text-white"
+            >
+              {show ? <EyeOff size={14} /> : <Eye size={14} />}
+            </button>
+          </div>
+        </div>
+
+        {capsLockOn && (
+          <p className="flex items-center gap-1.5 text-[11.5px] text-[var(--accent)]">
+            <AlertTriangle size={12} className="shrink-0" />
+            Caps Lock is turned on.
+          </p>
+        )}
+
+        {displayError && (
+          <p className="text-[12px] text-[#f08080]" role="alert">
+            {displayError}
+          </p>
+        )}
       </form>
     </ModalFrame>
   );

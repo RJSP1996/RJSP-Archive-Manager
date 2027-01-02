@@ -4,7 +4,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('rjspDesktop', {
   isDesktop: true,
   platform: process.platform,
-  version: '1.6.0',
+  version: '1.7.0',
   minimize: () => ipcRenderer.send('rjsp:minimize'),
   maximize: () => ipcRenderer.send('rjsp:maximize'),
   close: () => ipcRenderer.send('rjsp:close'),
@@ -46,8 +46,8 @@ contextBridge.exposeInMainWorld('rjspDesktop', {
   deletePaths: (paths) => ipcRenderer.invoke('rjsp:delete-paths', paths),
   readFileBytes: (filePath) => ipcRenderer.invoke('rjsp:read-file-bytes', filePath),
   writeFileBytes: (filePath, bytes) => ipcRenderer.invoke('rjsp:write-file-bytes', filePath, bytes),
-  inspectArchiveNative: (archivePath, password) =>
-    ipcRenderer.invoke('rjsp:inspect-archive-native', archivePath, password),
+  inspectArchiveNative: (archivePath, password, opts) =>
+    ipcRenderer.invoke('rjsp:inspect-archive-native', archivePath, password, opts),
   extractArchiveNative: (opts) => ipcRenderer.invoke('rjsp:extract-archive-native', opts),
   extractEntryBytesNative: (archivePath, entryPath, password) =>
     ipcRenderer.invoke('rjsp:extract-entry-bytes-native', archivePath, entryPath, password),
@@ -58,8 +58,8 @@ contextBridge.exposeInMainWorld('rjspDesktop', {
   testArchiveNative: (archivePath, password) =>
     ipcRenderer.invoke('rjsp:test-archive-native', archivePath, password),
   convertArchiveNative: (opts) => ipcRenderer.invoke('rjsp:convert-archive-native', opts),
-  inspectBufferNative: (filename, bytes, password) =>
-    ipcRenderer.invoke('rjsp:inspect-buffer-native', filename, bytes, password),
+  inspectBufferNative: (filename, bytes, password, opts) =>
+    ipcRenderer.invoke('rjsp:inspect-buffer-native', filename, bytes, password, opts),
   extractBufferNative: (filename, bytes, opts) =>
     ipcRenderer.invoke('rjsp:extract-buffer-native', filename, bytes, opts),
   convertBufferNative: (opts) => ipcRenderer.invoke('rjsp:convert-buffer-native', opts),

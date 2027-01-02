@@ -3,7 +3,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$AppVersion = "1.6.0"
+$AppVersion = "1.7.0"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 

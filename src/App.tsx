@@ -176,7 +176,16 @@ type ActiveModal =
   | { type: 'none' }
   | { type: 'add' }
   | { type: 'extract'; targetArchivePath: string }
-  | { type: 'password'; targetArchivePath: string; errorMessage?: string; retryAction: 'open' | 'extract' | 'test' | 'comment' | 'protect' }
+  | {
+      type: 'password';
+      targetArchivePath: string;
+      errorMessage?: string;
+      retryAction: 'open' | 'extract' | 'test' | 'comment' | 'protect' | 'view' | 'download';
+      sourceOverride?: 'sample' | 'native';
+      targetTabId?: string;
+      extractOpts?: ExtractOptions;
+      retryRow?: BrowserRowItem;
+    }
   | { type: 'comment'; targetArchivePath: string; initialComment: string; canEdit: boolean }
   | { type: 'protect'; targetArchivePath: string; encrypted: boolean }
   | { type: 'sfx'; targetArchivePath: string }
@@ -236,7 +245,9 @@ export default function App() {
   const location = getTabLocation(activeTab);
   const activeSource: 'sample' | 'native' = location.source ?? activeTab.source;
   const openArchiveInfo = activeTab.openArchiveInfo;
-  const selectedIds = useMemo(() => new Set(activeTab.selectedIds), [activeTab.selectedIds]);
+  const leftSelectedIds = useMemo(() => new Set(leftActiveTab.selectedIds), [leftActiveTab.selectedIds]);
+  const rightSelectedIds = useMemo(() => new Set(rightTab.selectedIds), [rightTab.selectedIds]);
+  const selectedIds = activePane === 'right' && dualPaneEnabled ? rightSelectedIds : leftSelectedIds;
   const quickFilter = activeTab.quickFilter;
 
   const [nativeDrives, setNativeDrives] = useState<NativeDriveInfo[]>([]);
@@ -352,13 +363,30 @@ export default function App() {
     };
   }, []);
 
-  // Persist workspace changes automatically to IndexedDB (debounced)
+  // Persist workspace changes automatically to IndexedDB during browser idle time
   useEffect(() => {
     if (!workspaceReadyRef.current || skipPersistRef.current || nodes.length === 0) return;
+    let idleId: number | null = null;
     const timer = window.setTimeout(() => {
-      void savePersistedWorkspace(nodes);
-    }, 800);
-    return () => window.clearTimeout(timer);
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        idleId = win.requestIdleCallback(() => {
+          void savePersistedWorkspace(nodes);
+        }, { timeout: 1500 });
+      } else {
+        void savePersistedWorkspace(nodes);
+      }
+    }, 900);
+    return () => {
+      window.clearTimeout(timer);
+      const win = window as Window & { cancelIdleCallback?: (id: number) => void };
+      if (idleId !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleId);
+      }
+    };
   }, [nodes]);
 
   // Discover real Windows drives & bundled codec status inside Electron Desktop
@@ -571,15 +599,17 @@ export default function App() {
       pwOverride?: string,
       sourceOverride?: 'sample' | 'native',
       targetTabId?: string
-    ) => {
+    ): Promise<boolean> => {
       const tid = targetTabId ?? activeTab.id;
       const src = sourceOverride ?? activeSource;
       const pw = pwOverride ?? passwordCache[archivePath];
 
       if (src === 'native') {
-        if (!window.rjspDesktop?.inspectArchiveNative) return;
+        if (!window.rjspDesktop?.inspectArchiveNative) return false;
         try {
-          const nativeRes = await window.rjspDesktop.inspectArchiveNative(archivePath, pw);
+          const nativeRes = await window.rjspDesktop.inspectArchiveNative(archivePath, pw, {
+            requirePassword: true,
+          });
           const det = detectArchiveFormat(archivePath);
           const info: ArchiveInspectResult = {
             format: {
@@ -609,14 +639,17 @@ export default function App() {
             },
             tid
           );
+          return true;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Unable to inspect native archive.';
           if (/password/i.test(msg)) {
             setModal({
               type: 'password',
               targetArchivePath: archivePath,
-              errorMessage: msg,
+              errorMessage: pw ? msg : undefined,
               retryAction: 'open',
+              sourceOverride: 'native',
+              targetTabId: tid,
             });
           } else {
             setModal({
@@ -625,14 +658,14 @@ export default function App() {
               message: msg,
             });
           }
+          return false;
         }
-        return;
       }
 
       const node = nodeByPath.get(archivePath);
-      if (!node || !node.data) return;
+      if (!node || !node.data) return false;
       try {
-        const info = await inspectArchive(node.name, node.data, pw);
+        const info = await inspectArchive(node.name, node.data, pw, { requirePassword: true });
         setOpenArchiveInfo(info, tid);
         if (pwOverride) {
           setPasswordCache((prev) => ({ ...prev, [archivePath]: pwOverride }));
@@ -654,10 +687,13 @@ export default function App() {
           savePreferences(updated);
           return updated;
         });
+        return true;
       } catch (err) {
         if (err instanceof UnsupportedCodecError && window.rjspDesktop?.inspectBufferNative) {
           try {
-            const nativeRes = await window.rjspDesktop.inspectBufferNative(node.name, node.data, pw);
+            const nativeRes = await window.rjspDesktop.inspectBufferNative(node.name, node.data, pw, {
+              requirePassword: true,
+            });
             const det = detectArchiveFormat(node.name, node.data);
             setOpenArchiveInfo(
               {
@@ -673,6 +709,9 @@ export default function App() {
               },
               tid
             );
+            if (pwOverride) {
+              setPasswordCache((prev) => ({ ...prev, [archivePath]: pwOverride }));
+            }
             navigate(
               {
                 source: 'sample',
@@ -682,8 +721,20 @@ export default function App() {
               },
               tid
             );
-            return;
-          } catch {
+            return true;
+          } catch (nativeErr) {
+            const nativeMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr || '');
+            if (/password/i.test(nativeMsg)) {
+              setModal({
+                type: 'password',
+                targetArchivePath: archivePath,
+                errorMessage: pw ? nativeMsg : undefined,
+                retryAction: 'open',
+                sourceOverride: 'sample',
+                targetTabId: tid,
+              });
+              return false;
+            }
             // Fall through to honest unsupported dialog if header sample has no inner payload
           }
         }
@@ -698,8 +749,10 @@ export default function App() {
           setModal({
             type: 'password',
             targetArchivePath: archivePath,
-            errorMessage: err.message,
+            errorMessage: err.code === 'INVALID_PASSWORD' || pw ? err.message : undefined,
             retryAction: 'open',
+            sourceOverride: 'sample',
+            targetTabId: tid,
           });
         } else {
           setModal({
@@ -708,6 +761,7 @@ export default function App() {
             message: err instanceof Error ? err.message : 'The archive appears damaged or unsupported.',
           });
         }
+        return false;
       }
     },
     [activeSource, activeTab.id, navigate, nodeByPath, passwordCache, setOpenArchiveInfo]
@@ -879,7 +933,9 @@ export default function App() {
     if (target.archivePath) {
       if (target.source === 'native' && window.rjspDesktop?.inspectArchiveNative) {
         window.rjspDesktop
-          .inspectArchiveNative(target.archivePath, passwordCache[target.archivePath])
+          .inspectArchiveNative(target.archivePath, passwordCache[target.archivePath], {
+            requirePassword: true,
+          })
           .then((nativeRes) => {
             const det = detectArchiveFormat(target.archivePath!);
             setOpenArchiveInfo(
@@ -901,32 +957,56 @@ export default function App() {
               targetTabId
             );
           })
-          .catch(() => {});
+          .catch((err) => {
+            const msg = err instanceof Error ? err.message : '';
+            if (/password/i.test(msg)) {
+              setModal({
+                type: 'password',
+                targetArchivePath: target.archivePath!,
+                errorMessage: passwordCache[target.archivePath!] ? msg : undefined,
+                retryAction: 'open',
+                sourceOverride: 'native',
+                targetTabId,
+              });
+            }
+          });
         return;
       }
       const node = nodeByPath.get(target.archivePath);
       if (node?.data) {
-        inspectArchive(node.name, node.data, passwordCache[node.path])
+        inspectArchive(node.name, node.data, passwordCache[node.path], { requirePassword: true })
           .then((info) => setOpenArchiveInfo(info, targetTabId))
-          .catch(() => {});
+          .catch((err) => {
+            if (err instanceof ArchivePasswordError) {
+              setModal({
+                type: 'password',
+                targetArchivePath: target.archivePath!,
+                errorMessage: err.code === 'INVALID_PASSWORD' ? err.message : undefined,
+                retryAction: 'open',
+                sourceOverride: 'sample',
+                targetTabId,
+              });
+            }
+          });
       }
     }
   };
 
   // Real file viewer (inside archive or loose VFS file)
   const handleViewRow = useCallback(
-    async (row?: BrowserRowItem) => {
+    async (row?: BrowserRowItem, pwOverride?: string): Promise<boolean> => {
       const target = row ?? selectedRows[0];
-      if (!target) return;
+      if (!target) return false;
       if (target.isDirectory) {
         if (location.archivePath) {
           navigate({ ...location, archiveSubPath: target.keyPath });
         } else {
           navigate({ folderPath: target.keyPath, archivePath: undefined, archiveSubPath: '' });
         }
-        return;
+        return true;
       }
 
+      const pw = pwOverride ?? (location.archivePath ? passwordCache[location.archivePath] : undefined);
       try {
         let data: Uint8Array;
         if (location.archivePath) {
@@ -934,7 +1014,7 @@ export default function App() {
             const rawBuf = await window.rjspDesktop.extractEntryBytesNative(
               location.archivePath,
               target.keyPath,
-              passwordCache[location.archivePath]
+              pw
             );
             data = new Uint8Array(rawBuf);
           } else if (activeArchiveNode?.data) {
@@ -942,18 +1022,22 @@ export default function App() {
               activeArchiveNode.name,
               activeArchiveNode.data,
               target.keyPath,
-              passwordCache[activeArchiveNode.path]
+              pw
             );
           } else {
-            return;
+            return false;
           }
         } else if (activeSource === 'native' && window.rjspDesktop?.readFileBytes) {
           const rawBuf = await window.rjspDesktop.readFileBytes(target.keyPath);
           data = new Uint8Array(rawBuf);
         } else {
           const node = nodeByPath.get(target.keyPath);
-          if (!node?.data) return;
+          if (!node?.data) return false;
           data = node.data;
+        }
+
+        if (pwOverride && location.archivePath) {
+          setPasswordCache((prev) => ({ ...prev, [location.archivePath!]: pwOverride }));
         }
 
         const crc32 = crc32Hex(data);
@@ -993,21 +1077,29 @@ export default function App() {
             rawData: data,
           });
         }
+        return true;
       } catch (err) {
-        if (err instanceof ArchivePasswordError && location.archivePath) {
+        const msg = err instanceof Error ? err.message : 'Unable to read file contents.';
+        if (
+          location.archivePath &&
+          (err instanceof ArchivePasswordError || /password/i.test(msg))
+        ) {
           setModal({
             type: 'password',
             targetArchivePath: location.archivePath,
-            errorMessage: err.message,
-            retryAction: 'open',
+            errorMessage: pw ? msg : undefined,
+            retryAction: 'view',
+            sourceOverride: activeSource,
+            retryRow: target,
           });
         } else {
           setModal({
             type: 'notice',
             title: 'Cannot Preview File',
-            message: err instanceof Error ? err.message : 'Unable to read file contents.',
+            message: msg,
           });
         }
+        return false;
       }
     },
     [activeArchiveNode, activeSource, location, navigate, nodeByPath, passwordCache, selectedRows]
@@ -1112,14 +1204,16 @@ export default function App() {
         return;
       }
 
-      // Otherwise import into current virtual Windows folder
+      // Otherwise import into current virtual Windows folder in one batched state update
       let openedSingleArchive: string | null = null;
+      const importedNodes: VfsNode[] = [];
+      let lastYieldAt = performance.now();
       for (const f of list) {
         const buf = new Uint8Array(await f.arrayBuffer());
         const isArc = isArchiveFilename(f.name);
         const det = isArc ? detectArchiveFormat(f.name, buf) : undefined;
         const targetPath = joinWindowsPath(targetLoc.folderPath, f.name);
-        upsertNode({
+        importedNodes.push({
           id: `vfs:${targetPath}`,
           name: f.name,
           path: targetPath,
@@ -1135,7 +1229,12 @@ export default function App() {
           data: buf,
         });
         if (list.length === 1 && isArc) openedSingleArchive = targetPath;
+        if (performance.now() - lastYieldAt > 16) {
+          lastYieldAt = performance.now();
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
+      upsertNodes(importedNodes);
       flashNotice(`Imported ${list.length} item${list.length === 1 ? '' : 's'}`);
       if (openedSingleArchive) {
         setTimeout(() => void openArchive(openedSingleArchive!, undefined, 'sample', targetTab.id), 60);
@@ -1150,6 +1249,7 @@ export default function App() {
       refreshNativeDir,
       reloadOpenArchive,
       upsertNode,
+      upsertNodes,
     ]
   );
 
@@ -1391,27 +1491,30 @@ export default function App() {
 
       if (opts.splitSizeBytes && opts.splitSizeBytes > 0 && built.data.length > opts.splitSizeBytes) {
         const parts = splitIntoVolumes(built.filename, built.data, opts.splitSizeBytes);
-        for (const p of parts) {
-          const full = joinWindowsPath(location.folderPath, p.name);
-          upsertNode({
-            id: `vfs:${full}`,
-            name: p.name,
-            path: full,
-            parentPath: location.folderPath,
-            isDirectory: false,
-            size: p.data.length,
-            packedSize: p.data.length,
-            type: `Volume Part ${p.index}/${p.total}`,
-            modified: Date.now(),
-            crc32: crc32Hex(p.data),
-            isArchive: false,
-            isVolumePart: true,
-            volumeGroup: built.filename,
-            volumeIndex: p.index,
-            volumeTotal: p.total,
-            data: p.data,
-          });
-        }
+        const now = Date.now();
+        upsertNodes(
+          parts.map((p) => {
+            const full = joinWindowsPath(location.folderPath, p.name);
+            return {
+              id: `vfs:${full}`,
+              name: p.name,
+              path: full,
+              parentPath: location.folderPath,
+              isDirectory: false,
+              size: p.data.length,
+              packedSize: p.data.length,
+              type: `Volume Part ${p.index}/${p.total}`,
+              modified: now,
+              crc32: crc32Hex(p.data),
+              isArchive: false,
+              isVolumePart: true,
+              volumeGroup: built.filename,
+              volumeIndex: p.index,
+              volumeTotal: p.total,
+              data: p.data,
+            };
+          })
+        );
         flashNotice(`Created ${parts.length} volume parts for ${built.filename}`);
         return;
       }
@@ -1502,8 +1605,10 @@ export default function App() {
           setModal({
             type: 'password',
             targetArchivePath,
-            errorMessage: msg,
+            errorMessage: pw ? msg : undefined,
             retryAction: 'extract',
+            sourceOverride: 'native',
+            extractOpts: opts,
           });
         } else {
           setModal({
@@ -1704,12 +1809,15 @@ export default function App() {
       flashNotice(`Extracted ${files.filter((f) => !f.isDirectory).length} files to ${destRoot}`);
     } catch (err) {
       setProgress(null);
-      if (err instanceof ArchivePasswordError) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to extract archive.';
+      if (err instanceof ArchivePasswordError || /password/i.test(errMsg)) {
         setModal({
           type: 'password',
           targetArchivePath,
-          errorMessage: err.message,
+          errorMessage: pw ? errMsg : undefined,
           retryAction: 'extract',
+          sourceOverride: 'sample',
+          extractOpts: opts,
         });
       } else if (err instanceof UnsupportedCodecError) {
         setModal({
@@ -1721,7 +1829,7 @@ export default function App() {
         setModal({
           type: 'notice',
           title: 'Extraction Failed',
-          message: err instanceof Error ? err.message : 'Unable to extract archive.',
+          message: errMsg,
         });
       }
     }
@@ -1736,10 +1844,14 @@ export default function App() {
     const path = targetArchivePath ?? selectedArchivePath;
     if (!path) return;
     const src = sourceOverride ?? activeSource;
+    const pw = pwOverride ?? passwordCache[path];
 
     if (src === 'native' && window.rjspDesktop?.testArchiveNative) {
       try {
-        const res = await window.rjspDesktop.testArchiveNative(path, pwOverride ?? passwordCache[path]);
+        const res = await window.rjspDesktop.testArchiveNative(path, pw);
+        if (pwOverride) {
+          setPasswordCache((prev) => ({ ...prev, [path]: pwOverride }));
+        }
         setModal({ type: 'test', result: res });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Integrity test encountered an error.';
@@ -1747,8 +1859,9 @@ export default function App() {
           setModal({
             type: 'password',
             targetArchivePath: path,
-            errorMessage: msg,
+            errorMessage: pw ? msg : undefined,
             retryAction: 'test',
+            sourceOverride: 'native',
           });
         } else {
           setModal({
@@ -1765,15 +1878,29 @@ export default function App() {
     if (!node?.data) return;
 
     try {
-      const res = await testArchiveIntegrity(node.name, node.data, pwOverride ?? passwordCache[path]);
+      const res = await testArchiveIntegrity(node.name, node.data, pw);
+      if (pwOverride && res.files.every((f) => f.status !== 'encrypted')) {
+        setPasswordCache((prev) => ({ ...prev, [path]: pwOverride }));
+      }
+      if (res.files.some((f) => f.status === 'encrypted')) {
+        setModal({
+          type: 'password',
+          targetArchivePath: path,
+          errorMessage: pw ? 'Incorrect password for this encrypted archive.' : undefined,
+          retryAction: 'test',
+          sourceOverride: 'sample',
+        });
+        return;
+      }
       setModal({ type: 'test', result: res });
     } catch (err) {
       if (err instanceof ArchivePasswordError) {
         setModal({
           type: 'password',
           targetArchivePath: path,
-          errorMessage: err.message,
+          errorMessage: pw ? err.message : undefined,
           retryAction: 'test',
+          sourceOverride: 'sample',
         });
       } else if (err instanceof UnsupportedCodecError) {
         setModal({
@@ -2236,17 +2363,18 @@ export default function App() {
   };
 
   // Download selected archive or file directly to user's Windows/browser downloads
-  const handleDownloadSelected = async (row?: BrowserRowItem) => {
+  const handleDownloadSelected = async (row?: BrowserRowItem, pwOverride?: string): Promise<boolean> => {
     const target = row ?? selectedRows[0];
-    if (!target || target.isDirectory) return;
+    if (!target || target.isDirectory) return false;
     if (location.archivePath) {
+      const pw = pwOverride ?? passwordCache[location.archivePath];
       try {
         let bytes: Uint8Array | undefined;
         if (activeSource === 'native' && window.rjspDesktop?.extractEntryBytesNative) {
           const raw = await window.rjspDesktop.extractEntryBytesNative(
             location.archivePath,
             target.keyPath,
-            passwordCache[location.archivePath]
+            pw
           );
           bytes = new Uint8Array(raw);
         } else if (activeArchiveNode?.data) {
@@ -2254,40 +2382,56 @@ export default function App() {
             activeArchiveNode.name,
             activeArchiveNode.data,
             target.keyPath,
-            passwordCache[activeArchiveNode.path]
+            pw
           );
         }
         if (bytes) {
+          if (pwOverride) {
+            setPasswordCache((prev) => ({ ...prev, [location.archivePath!]: pwOverride }));
+          }
           triggerBrowserDownload(target.name, bytes);
           flashNotice(`Downloaded ${target.name}`);
+          return true;
         }
       } catch (err) {
-        if (err instanceof ArchivePasswordError) {
+        const msg = err instanceof Error ? err.message : 'Unable to decrypt entry.';
+        if (err instanceof ArchivePasswordError || /password/i.test(msg)) {
           setModal({
             type: 'password',
             targetArchivePath: location.archivePath,
-            errorMessage: err.message,
-            retryAction: 'open',
+            errorMessage: pw ? msg : undefined,
+            retryAction: 'download',
+            sourceOverride: activeSource,
+            retryRow: target,
+          });
+        } else {
+          setModal({
+            type: 'notice',
+            title: 'Download Failed',
+            message: msg,
           });
         }
       }
-      return;
+      return false;
     }
     if (activeSource === 'native' && window.rjspDesktop?.readFileBytes) {
       try {
         const raw = await window.rjspDesktop.readFileBytes(target.keyPath);
         triggerBrowserDownload(target.name, new Uint8Array(raw));
         flashNotice(`Downloaded ${target.name}`);
+        return true;
       } catch {
         flashNotice(`Unable to read ${target.name}`);
       }
-      return;
+      return false;
     }
     const node = nodeByPath.get(target.keyPath);
     if (node?.data) {
       triggerBrowserDownload(node.name, node.data);
       flashNotice(`Downloaded ${node.name}`);
+      return true;
     }
+    return false;
   };
 
   // Add current location to Favorites
@@ -3068,6 +3212,92 @@ export default function App() {
     [nodes]
   );
 
+  const handleSelectBrowser = useCallback((ids: Set<string>) => setSelectedIds(ids), [setSelectedIds]);
+  const handleSelectLeftBrowser = useCallback(
+    (ids: Set<string>) => {
+      setActivePane('left');
+      setSelectedIds(ids, leftActiveTab.id);
+    },
+    [leftActiveTab.id, setSelectedIds]
+  );
+  const handleSelectRightBrowser = useCallback(
+    (ids: Set<string>) => {
+      setActivePane('right');
+      setSelectedIds(ids, rightTab.id);
+    },
+    [rightTab.id, setSelectedIds]
+  );
+  const handleOpenLeftRow = useCallback(
+    (row: BrowserRowItem) => {
+      setActivePane('left');
+      handleOpenRow(row, leftActiveTab);
+    },
+    [handleOpenRow, leftActiveTab]
+  );
+  const handleOpenRightRow = useCallback(
+    (row: BrowserRowItem) => {
+      setActivePane('right');
+      handleOpenRow(row, rightTab);
+    },
+    [handleOpenRow, rightTab]
+  );
+  const handleOpenLeftParent = useCallback(() => {
+    setActivePane('left');
+    handleUpForTab(leftActiveTab);
+  }, [handleUpForTab, leftActiveTab]);
+  const handleOpenRightParent = useCallback(() => {
+    setActivePane('right');
+    handleUpForTab(rightTab);
+  }, [handleUpForTab, rightTab]);
+  const handleContextBrowser = useCallback(
+    (e: React.MouseEvent, row?: BrowserRowItem) => setContextMenu({ x: e.clientX, y: e.clientY, row }),
+    []
+  );
+  const handleContextLeftBrowser = useCallback((e: React.MouseEvent, row?: BrowserRowItem) => {
+    setActivePane('left');
+    setContextMenu({ x: e.clientX, y: e.clientY, row });
+  }, []);
+  const handleContextRightBrowser = useCallback((e: React.MouseEvent, row?: BrowserRowItem) => {
+    setActivePane('right');
+    setContextMenu({ x: e.clientX, y: e.clientY, row });
+  }, []);
+  const handleImportBrowser = useCallback(() => fileInputRef.current?.click(), []);
+  const handleImportLeftBrowser = useCallback(() => {
+    setActivePane('left');
+    fileInputRef.current?.click();
+  }, []);
+  const handleImportRightBrowser = useCallback(() => {
+    setActivePane('right');
+    fileInputRef.current?.click();
+  }, []);
+  const handleDropLeftFiles = useCallback(
+    (files: FileList) => {
+      setActivePane('left');
+      void importFileList(files, leftActiveTab);
+    },
+    [importFileList, leftActiveTab]
+  );
+  const handleDropRightFiles = useCallback(
+    (files: FileList) => {
+      setActivePane('right');
+      void importFileList(files, rightTab);
+    },
+    [importFileList, rightTab]
+  );
+  const handleSelectTreeFolder = useCallback(
+    (path: string, src?: 'sample' | 'native') => {
+      setOpenArchiveInfo(null);
+      navigate({ source: src, folderPath: path, archivePath: undefined, archiveSubPath: '' });
+    },
+    [navigate, setOpenArchiveInfo]
+  );
+  const handleSelectTreeArchive = useCallback(
+    (path: string, src?: 'sample' | 'native') => {
+      void openArchive(path, undefined, src);
+    },
+    [openArchive]
+  );
+
   return (
     <div className="flex flex-col w-full h-full bg-[var(--bg-window)] text-[var(--text-primary)] overflow-hidden">
       {/* Hidden native file input */}
@@ -3179,11 +3409,8 @@ export default function App() {
             currentSource={activeSource}
             nativeDrives={nativeDrives}
             nativeQuickFolders={nativeQuickFolders}
-            onSelectFolder={(path, src) => {
-              setOpenArchiveInfo(null);
-              navigate({ source: src, folderPath: path, archivePath: undefined, archiveSubPath: '' });
-            }}
-            onSelectArchive={(path, src) => openArchive(path, undefined, src)}
+            onSelectFolder={handleSelectTreeFolder}
+            onSelectArchive={handleSelectTreeArchive}
           />
         )}
 
@@ -3212,7 +3439,7 @@ export default function App() {
               <FileBrowser
                 rows={leftCurrentRows}
                 showParentRow={Boolean(leftLocation.archivePath || leftLocation.folderPath.replace(/\\+$/, '').length > 2)}
-                selectedIds={new Set(leftActiveTab.selectedIds)}
+                selectedIds={leftSelectedIds}
                 sortColumn={sortColumn}
                 sortDirection={sortDirection}
                 showGridLines={prefs.showGridLines}
@@ -3228,31 +3455,13 @@ export default function App() {
                 onCommitInlineRename={handleCommitInlineRename}
                 onCancelInlineRename={handleCancelInlineRename}
                 onSort={handleSort}
-                onSelect={(ids) => {
-                  setActivePane('left');
-                  setSelectedIds(ids, leftActiveTab.id);
-                }}
-                onOpenRow={(row) => {
-                  setActivePane('left');
-                  handleOpenRow(row, leftActiveTab);
-                }}
-                onOpenParent={() => {
-                  setActivePane('left');
-                  handleUpForTab(leftActiveTab);
-                }}
-                onContextMenu={(e, row) => {
-                  setActivePane('left');
-                  setContextMenu({ x: e.clientX, y: e.clientY, row });
-                }}
-                onImportFiles={() => {
-                  setActivePane('left');
-                  fileInputRef.current?.click();
-                }}
+                onSelect={handleSelectLeftBrowser}
+                onOpenRow={handleOpenLeftRow}
+                onOpenParent={handleOpenLeftParent}
+                onContextMenu={handleContextLeftBrowser}
+                onImportFiles={handleImportLeftBrowser}
                 onDragStateChange={setIsDraggingOver}
-                onDropFiles={(files) => {
-                  setActivePane('left');
-                  void importFileList(files, leftActiveTab);
-                }}
+                onDropFiles={handleDropLeftFiles}
               />
             </section>
 
@@ -3275,7 +3484,7 @@ export default function App() {
               <FileBrowser
                 rows={rightCurrentRows}
                 showParentRow={Boolean(rightLocation.archivePath || rightLocation.folderPath.replace(/\\+$/, '').length > 2)}
-                selectedIds={new Set(rightTab.selectedIds)}
+                selectedIds={rightSelectedIds}
                 sortColumn={sortColumn}
                 sortDirection={sortDirection}
                 showGridLines={prefs.showGridLines}
@@ -3291,31 +3500,13 @@ export default function App() {
                 onCommitInlineRename={handleCommitInlineRename}
                 onCancelInlineRename={handleCancelInlineRename}
                 onSort={handleSort}
-                onSelect={(ids) => {
-                  setActivePane('right');
-                  setSelectedIds(ids, rightTab.id);
-                }}
-                onOpenRow={(row) => {
-                  setActivePane('right');
-                  handleOpenRow(row, rightTab);
-                }}
-                onOpenParent={() => {
-                  setActivePane('right');
-                  handleUpForTab(rightTab);
-                }}
-                onContextMenu={(e, row) => {
-                  setActivePane('right');
-                  setContextMenu({ x: e.clientX, y: e.clientY, row });
-                }}
-                onImportFiles={() => {
-                  setActivePane('right');
-                  fileInputRef.current?.click();
-                }}
+                onSelect={handleSelectRightBrowser}
+                onOpenRow={handleOpenRightRow}
+                onOpenParent={handleOpenRightParent}
+                onContextMenu={handleContextRightBrowser}
+                onImportFiles={handleImportRightBrowser}
                 onDragStateChange={setIsDraggingRight}
-                onDropFiles={(files) => {
-                  setActivePane('right');
-                  void importFileList(files, rightTab);
-                }}
+                onDropFiles={handleDropRightFiles}
               />
             </section>
           </div>
@@ -3339,11 +3530,11 @@ export default function App() {
             onCommitInlineRename={handleCommitInlineRename}
             onCancelInlineRename={handleCancelInlineRename}
             onSort={handleSort}
-            onSelect={(ids) => setSelectedIds(ids)}
+            onSelect={handleSelectBrowser}
             onOpenRow={handleOpenRow}
             onOpenParent={handleUp}
-            onContextMenu={(e, row) => setContextMenu({ x: e.clientX, y: e.clientY, row })}
-            onImportFiles={() => fileInputRef.current?.click()}
+            onContextMenu={handleContextBrowser}
+            onImportFiles={handleImportBrowser}
             onDragStateChange={setIsDraggingOver}
             onDropFiles={importFileList}
           />
@@ -3444,24 +3635,56 @@ export default function App() {
 
       {modal.type === 'password' && (
         <PasswordPromptDialog
-          archiveName={nodeByPath.get(modal.targetArchivePath)?.name ?? modal.targetArchivePath.split('\\').pop() ?? 'Archive'}
+          archiveName={nodeByPath.get(modal.targetArchivePath)?.name ?? modal.targetArchivePath.split(/[\\/]/).pop() ?? 'Archive'}
           errorMessage={modal.errorMessage}
+          actionLabel={
+            modal.retryAction === 'extract'
+              ? 'extract'
+              : modal.retryAction === 'test'
+                ? 'test'
+                : modal.retryAction === 'open'
+                  ? 'open'
+                  : 'access'
+          }
           onClose={() => setModal({ type: 'none' })}
-          onSubmit={(pw) => {
-            const { targetArchivePath, retryAction } = modal;
-            setPasswordCache((prev) => ({ ...prev, [targetArchivePath]: pw }));
-            setModal({ type: 'none' });
-            if (retryAction === 'open') openArchive(targetArchivePath, pw);
-            else if (retryAction === 'test') handleTestArchive(targetArchivePath, pw);
-            else if (retryAction === 'extract') {
-              handleExtractArchive(targetArchivePath, {
-                destinationPath: joinWindowsPath(location.folderPath, 'Extracted'),
+          onSubmit={async (pw) => {
+            const { targetArchivePath, retryAction, sourceOverride, targetTabId, extractOpts, retryRow } = modal;
+            if (retryAction === 'open') {
+              const ok = await openArchive(targetArchivePath, pw, sourceOverride, targetTabId);
+              if (ok) {
+                setModal((cur) => (cur.type === 'password' ? { type: 'none' } : cur));
+              }
+            } else if (retryAction === 'test') {
+              setModal({ type: 'none' });
+              await handleTestArchive(targetArchivePath, pw, sourceOverride);
+            } else if (retryAction === 'view' && retryRow) {
+              const ok = await handleViewRow(retryRow, pw);
+              if (ok) {
+                // handleViewRow already set modal to 'viewer'
+              }
+            } else if (retryAction === 'download' && retryRow) {
+              const ok = await handleDownloadSelected(retryRow, pw);
+              if (ok) {
+                setModal((cur) => (cur.type === 'password' ? { type: 'none' } : cur));
+              }
+            } else if (retryAction === 'extract') {
+              const fallbackOpts: ExtractOptions = extractOpts ?? {
+                destinationPath: joinWindowsPath(
+                  sourceOverride === 'native' ? getParentWindowsPath(targetArchivePath) : location.folderPath,
+                  'Extracted'
+                ),
                 preserveFolders: true,
                 overwrite: 'rename',
                 selectedOnly: false,
                 downloadToDisk: false,
-                password: pw,
-              });
+              };
+              await handleExtractArchive(
+                targetArchivePath,
+                { ...fallbackOpts, password: pw },
+                sourceOverride
+              );
+            } else if (retryAction === 'comment') {
+              await handleOpenComment(pw);
             }
           }}
         />
@@ -3841,27 +4064,30 @@ export default function App() {
 
               if (!node?.data) return;
               const parts = splitIntoVolumes(node.name, node.data, partBytes);
-              for (const p of parts) {
-                const full = joinWindowsPath(node.parentPath, p.name);
-                upsertNode({
-                  id: `vfs:${full}`,
-                  name: p.name,
-                  path: full,
-                  parentPath: node.parentPath,
-                  isDirectory: false,
-                  size: p.data.length,
-                  packedSize: p.data.length,
-                  type: `Volume Part ${p.index}/${p.total}`,
-                  modified: Date.now(),
-                  crc32: crc32Hex(p.data),
-                  isArchive: false,
-                  isVolumePart: true,
-                  volumeGroup: node.name,
-                  volumeIndex: p.index,
-                  volumeTotal: p.total,
-                  data: p.data,
-                });
-              }
+              const now = Date.now();
+              upsertNodes(
+                parts.map((p) => {
+                  const full = joinWindowsPath(node.parentPath, p.name);
+                  return {
+                    id: `vfs:${full}`,
+                    name: p.name,
+                    path: full,
+                    parentPath: node.parentPath,
+                    isDirectory: false,
+                    size: p.data.length,
+                    packedSize: p.data.length,
+                    type: `Volume Part ${p.index}/${p.total}`,
+                    modified: now,
+                    crc32: crc32Hex(p.data),
+                    isArchive: false,
+                    isVolumePart: true,
+                    volumeGroup: node.name,
+                    volumeIndex: p.index,
+                    volumeTotal: p.total,
+                    data: p.data,
+                  };
+                })
+              );
               flashNotice(`Split ${node.name} into ${parts.length} volumes`);
             }}
           />

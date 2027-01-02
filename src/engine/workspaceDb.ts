@@ -44,10 +44,15 @@ export async function loadPersistedWorkspace(): Promise<VfsNode[] | null> {
           resolve(null);
           return;
         }
-        // Normalize Uint8Array payloads (Structured Clone preserves Uint8Array, ensure plain objects restore cleanly)
+        // Normalize Uint8Array payloads without unnecessary copies when Structured Clone preserves Uint8Array
         const restored = record.nodes.map((node) => ({
           ...node,
-          data: node.data ? new Uint8Array(node.data) : undefined,
+          data:
+            node.data instanceof Uint8Array
+              ? node.data
+              : node.data
+                ? new Uint8Array(node.data)
+                : undefined,
         }));
         resolve(restored);
       };

@@ -10,6 +10,7 @@ import {
   createArchive,
   extractAllEntries,
   extractArchiveEntry,
+  getOptimalWebWorkerCount,
   inspectArchive,
   mergeVolumes,
   rebuildZipArchive,
@@ -24,7 +25,7 @@ const dec = new TextDecoder();
 test('checksums compute standard CRC32, CRC64, and SHA-256 values', async () => {
   const sample = enc.encode('123456789');
   assert.equal(crc32Hex(sample), 'CBF43926');
-  assert.equal(crc64Hex(sample).length, 16);
+  assert.equal(crc64Hex(sample), '995DC9BBDF1939FA');
   assert.equal(
     await sha256Hex(sample),
     '15E2B0D3C33891EBB0F1EF609EC419420C20E320CE94C65FBC8C3312448EB225'
@@ -112,12 +113,34 @@ test('AES-256 encrypted ZIP rejects wrong password and extracts with right passw
   );
 
   await assert.rejects(
+    () => inspectArchive(locked.filename, locked.data, undefined, { requirePassword: true }),
+    (err) => err instanceof ArchivePasswordError && err.code === 'ENCRYPTED'
+  );
+
+  await assert.rejects(
+    () => inspectArchive(locked.filename, locked.data, 'wrong-pass', { requirePassword: true }),
+    (err) => err instanceof ArchivePasswordError && err.code === 'INVALID_PASSWORD'
+  );
+
+  const verifiedInspect = await inspectArchive(locked.filename, locked.data, 'correct-horse', {
+    requirePassword: true,
+  });
+  assert.equal(verifiedInspect.encrypted, true);
+  assert.equal(verifiedInspect.entries.length, 1);
+
+  await assert.rejects(
     () => extractArchiveEntry(locked.filename, locked.data, 'secret.txt', 'wrong-pass'),
     (err) => err instanceof ArchivePasswordError
   );
 
   const unlocked = await extractArchiveEntry(locked.filename, locked.data, 'secret.txt', 'correct-horse');
   assert.equal(dec.decode(unlocked), 'Top secret RJSP payload');
+});
+
+test('getOptimalWebWorkerCount reserves CPU headroom and bounds worker count', () => {
+  const workers = getOptimalWebWorkerCount();
+  assert.ok(Number.isInteger(workers));
+  assert.ok(workers >= 1 && workers <= 4);
 });
 
 test('ZIP -> TGZ conversion, split/merge volumes, and archive compare succeed', async () => {
