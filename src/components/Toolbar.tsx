@@ -12,7 +12,7 @@ import {
   Lock,
   FileCog,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 
 interface ToolbarAction {
   id: string;
@@ -43,7 +43,7 @@ interface ToolbarProps {
   onSfx: () => void;
 }
 
-export function Toolbar({
+function ToolbarComponent({
   insideArchive,
   hasSelection,
   selectedArchive,
@@ -191,3 +191,5 @@ export function Toolbar({
     </div>
   );
 }
+
+export const Toolbar = memo(ToolbarComponent);

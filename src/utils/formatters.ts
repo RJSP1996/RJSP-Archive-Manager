@@ -1,17 +1,83 @@
 import type { ArchiveEntry, SortColumn, SortDirection } from '../types/archive';
 
+const SIZE_UNITS = ['KB', 'MB', 'GB', 'TB'] as const;
+
+const NATURAL_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+const FILE_TYPE_MAP: Record<string, string> = {
+  zip: 'ZIP Archive',
+  zipx: 'ZIPX Archive',
+  rar: 'RAR Archive',
+  '7z': '7-Zip Archive',
+  tar: 'TAR Archive',
+  gz: 'GZIP Archive',
+  bz2: 'BZIP2 Archive',
+  xz: 'XZ Archive',
+  zst: 'Zstandard Archive',
+  lz4: 'LZ4 Archive',
+  br: 'Brotli Archive',
+  iso: 'ISO Disc Image',
+  cab: 'Windows Cabinet',
+  apk: 'Android Package',
+  jar: 'Java Archive',
+  epub: 'EPUB eBook',
+  txt: 'Text Document',
+  md: 'Markdown Document',
+  json: 'JSON File',
+  xml: 'XML Document',
+  csv: 'CSV Spreadsheet',
+  log: 'Log File',
+  ini: 'Configuration File',
+  yml: 'YAML File',
+  yaml: 'YAML File',
+  ts: 'TypeScript Source',
+  tsx: 'TypeScript React',
+  js: 'JavaScript Source',
+  css: 'Stylesheet',
+  html: 'HTML Document',
+  svg: 'SVG Vector Image',
+  png: 'PNG Image',
+  jpg: 'JPEG Image',
+  jpeg: 'JPEG Image',
+  pdf: 'PDF Document',
+  exe: 'Windows Application',
+  dll: 'Dynamic Link Library',
+  bat: 'Windows Batch Script',
+  ps1: 'PowerShell Script',
+  bin: 'Binary Data',
+  reg: 'Registry File',
+  nsh: 'NSIS Script',
+};
+
+const TEXT_PREVIEW_EXTS = new Set([
+  'txt', 'md', 'json', 'xml', 'csv', 'log', 'ini', 'yml', 'yaml',
+  'ts', 'tsx', 'js', 'jsx', 'css', 'html', 'htm', 'svg', 'bat',
+  'ps1', 'sh', 'reg', 'nsh', 'cfg', 'env', 'license', 'toml', 'c',
+  'cpp', 'h', 'cs', 'py', 'sql', 'manifest',
+]);
+
+const IMAGE_PREVIEW_EXTS = new Set([
+  'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico',
+]);
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : `${n}`;
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—';
   if (bytes === 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
   let val = bytes / 1024;
   let u = 0;
-  while (val >= 1024 && u < units.length - 1) {
+  while (val >= 1024 && u < SIZE_UNITS.length - 1) {
     val /= 1024;
     u++;
   }
-  return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${units[u]}`;
+  return `${val >= 100 ? val.toFixed(0) : val >= 10 ? val.toFixed(1) : val.toFixed(2)} ${SIZE_UNITS[u]}`;
 }
 
 export function formatBytesExact(bytes: number): string {
@@ -27,8 +93,7 @@ export function formatRatio(size: number, packedSize: number): string {
 export function formatDateTime(epochMs: number): string {
   if (!epochMs) return '—';
   const d = new Date(epochMs);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 export function formatDuration(ms: number): string {
@@ -36,7 +101,7 @@ export function formatDuration(ms: number): string {
   const totalSec = Math.floor(ms / 1000);
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  return `${pad2(mins)}:${pad2(secs)}`;
 }
 
 export function getFileTypeLabel(name: string, isDirectory: boolean): string {
@@ -45,52 +110,11 @@ export function getFileTypeLabel(name: string, isDirectory: boolean): string {
   if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) return 'TGZ Archive';
   if (lower.endsWith('.tar.bz2') || lower.endsWith('.tbz2')) return 'TBZ2 Archive';
   if (lower.endsWith('.tar.xz') || lower.endsWith('.txz')) return 'TXZ Archive';
+  if (lower.endsWith('.tar.zst') || lower.endsWith('.tzst')) return 'TZST Archive';
   const dot = lower.lastIndexOf('.');
   if (dot < 0 || dot === lower.length - 1) return 'File';
   const ext = lower.slice(dot + 1);
-  const map: Record<string, string> = {
-    zip: 'ZIP Archive',
-    zipx: 'ZIPX Archive',
-    rar: 'RAR Archive',
-    '7z': '7-Zip Archive',
-    tar: 'TAR Archive',
-    gz: 'GZIP Archive',
-    bz2: 'BZIP2 Archive',
-    xz: 'XZ Archive',
-    zst: 'Zstandard Archive',
-    iso: 'ISO Disc Image',
-    cab: 'Windows Cabinet',
-    apk: 'Android Package',
-    jar: 'Java Archive',
-    epub: 'EPUB eBook',
-    txt: 'Text Document',
-    md: 'Markdown Document',
-    json: 'JSON File',
-    xml: 'XML Document',
-    csv: 'CSV Spreadsheet',
-    log: 'Log File',
-    ini: 'Configuration File',
-    yml: 'YAML File',
-    yaml: 'YAML File',
-    ts: 'TypeScript Source',
-    tsx: 'TypeScript React',
-    js: 'JavaScript Source',
-    css: 'Stylesheet',
-    html: 'HTML Document',
-    svg: 'SVG Vector Image',
-    png: 'PNG Image',
-    jpg: 'JPEG Image',
-    jpeg: 'JPEG Image',
-    pdf: 'PDF Document',
-    exe: 'Windows Application',
-    dll: 'Dynamic Link Library',
-    bat: 'Windows Batch Script',
-    ps1: 'PowerShell Script',
-    bin: 'Binary Data',
-    reg: 'Registry File',
-    nsh: 'NSIS Script',
-  };
-  return map[ext] ?? `${ext.toUpperCase()} File`;
+  return FILE_TYPE_MAP[ext] ?? `${ext.toUpperCase()} File`;
 }
 
 export function getParentWindowsPath(path: string): string {
@@ -123,19 +147,15 @@ export function splitWindowsBreadcrumbs(path: string): Array<{ label: string; pa
 
 export function isTextPreviewable(name: string): boolean {
   const lower = name.toLowerCase();
-  return [
-    '.txt', '.md', '.json', '.xml', '.csv', '.log', '.ini', '.yml', '.yaml',
-    '.ts', '.tsx', '.js', '.jsx', '.css', '.html', '.htm', '.svg', '.bat',
-    '.ps1', '.sh', '.reg', '.nsh', '.cfg', '.env', '.license', '.toml', '.c',
-    '.cpp', '.h', '.cs', '.py', '.sql', '.manifest',
-  ].some((ext) => lower.endsWith(ext)) || lower === 'readme' || lower === 'license';
+  if (lower === 'readme' || lower === 'license') return true;
+  const dot = lower.lastIndexOf('.');
+  return dot >= 0 && TEXT_PREVIEW_EXTS.has(lower.slice(dot + 1));
 }
 
 export function isImagePreviewable(name: string): boolean {
   const lower = name.toLowerCase();
-  return ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico'].some((ext) =>
-    lower.endsWith(ext)
-  );
+  const dot = lower.lastIndexOf('.');
+  return dot >= 0 && IMAGE_PREVIEW_EXTS.has(lower.slice(dot + 1));
 }
 
 export interface SortableRow {
@@ -153,6 +173,7 @@ export function sortRows<T extends SortableRow>(
   column: SortColumn,
   direction: SortDirection
 ): T[] {
+  if (rows.length <= 1) return rows.length === 0 ? [] : [rows[0]];
   const dir = direction === 'asc' ? 1 : -1;
   return [...rows].sort((a, b) => {
     // Directories always come first (classic WinRAR / Explorer behavior)
@@ -162,7 +183,7 @@ export function sortRows<T extends SortableRow>(
     let cmp = 0;
     switch (column) {
       case 'name':
-        cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+        cmp = NATURAL_COLLATOR.compare(a.name, b.name);
         break;
       case 'size':
         cmp = a.size - b.size;
@@ -171,13 +192,13 @@ export function sortRows<T extends SortableRow>(
         cmp = a.packedSize - b.packedSize;
         break;
       case 'type':
-        cmp = a.type.localeCompare(b.type);
+        cmp = a.type < b.type ? -1 : a.type > b.type ? 1 : 0;
         break;
       case 'modified':
         cmp = a.modified - b.modified;
         break;
       case 'crc32':
-        cmp = a.crc32.localeCompare(b.crc32);
+        cmp = a.crc32 < b.crc32 ? -1 : a.crc32 > b.crc32 ? 1 : 0;
         break;
     }
     return cmp * dir;

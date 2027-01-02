@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   ArrowRightLeft,
@@ -24,34 +24,71 @@ import { FileBrowser, type BrowserRowItem } from './components/FileBrowser';
 import { ContextMenu } from './components/ContextMenu';
 import { StatusBar } from './components/StatusBar';
 import { ModalFrame } from './components/ModalFrame';
-import {
-  AddArchiveDialog,
-  CommentDialog,
-  ExtractDialog,
-  PasswordPromptDialog,
-  ProgressDialog,
-  ProtectDialog,
-  SfxDialog,
-} from './components/dialogs/ArchiveDialogs';
-import {
-  FileViewerDialog,
-  FindDialog,
-  InfoDialog,
-  RepairDialog,
-  TestResultDialog,
-  WizardDialog,
-  type ArchiveInfoPayload,
-} from './components/dialogs/InspectDialogs';
-import {
-  AboutDialog,
-  BenchmarkDialog,
-  CompareDialog,
-  ConvertDialog,
-  FormatsMatrixDialog,
-  SettingsDialog,
-  SplitDialog,
-} from './components/dialogs/ToolsDialogs';
-import { BuildKitDialog } from './components/dialogs/BuildKitDialog';
+import type { ArchiveInfoPayload } from './components/dialogs/InspectDialogs';
+
+const AddArchiveDialog = lazy(() =>
+  import('./components/dialogs/ArchiveDialogs').then((m) => ({ default: m.AddArchiveDialog }))
+);
+const CommentDialog = lazy(() =>
+  import('./components/dialogs/ArchiveDialogs').then((m) => ({ default: m.CommentDialog }))
+);
+const ExtractDialog = lazy(() =>
+  import('./components/dialogs/ArchiveDialogs').then((m) => ({ default: m.ExtractDialog }))
+);
+const PasswordPromptDialog = lazy(() =>
+  import('./components/dialogs/ArchiveDialogs').then((m) => ({ default: m.PasswordPromptDialog }))
+);
+const ProgressDialog = lazy(() =>
+  import('./components/dialogs/ArchiveDialogs').then((m) => ({ default: m.ProgressDialog }))
+);
+const ProtectDialog = lazy(() =>
+  import('./components/dialogs/ArchiveDialogs').then((m) => ({ default: m.ProtectDialog }))
+);
+const SfxDialog = lazy(() =>
+  import('./components/dialogs/ArchiveDialogs').then((m) => ({ default: m.SfxDialog }))
+);
+const FileViewerDialog = lazy(() =>
+  import('./components/dialogs/InspectDialogs').then((m) => ({ default: m.FileViewerDialog }))
+);
+const FindDialog = lazy(() =>
+  import('./components/dialogs/InspectDialogs').then((m) => ({ default: m.FindDialog }))
+);
+const InfoDialog = lazy(() =>
+  import('./components/dialogs/InspectDialogs').then((m) => ({ default: m.InfoDialog }))
+);
+const RepairDialog = lazy(() =>
+  import('./components/dialogs/InspectDialogs').then((m) => ({ default: m.RepairDialog }))
+);
+const TestResultDialog = lazy(() =>
+  import('./components/dialogs/InspectDialogs').then((m) => ({ default: m.TestResultDialog }))
+);
+const WizardDialog = lazy(() =>
+  import('./components/dialogs/InspectDialogs').then((m) => ({ default: m.WizardDialog }))
+);
+const AboutDialog = lazy(() =>
+  import('./components/dialogs/ToolsDialogs').then((m) => ({ default: m.AboutDialog }))
+);
+const BenchmarkDialog = lazy(() =>
+  import('./components/dialogs/ToolsDialogs').then((m) => ({ default: m.BenchmarkDialog }))
+);
+const CompareDialog = lazy(() =>
+  import('./components/dialogs/ToolsDialogs').then((m) => ({ default: m.CompareDialog }))
+);
+const ConvertDialog = lazy(() =>
+  import('./components/dialogs/ToolsDialogs').then((m) => ({ default: m.ConvertDialog }))
+);
+const FormatsMatrixDialog = lazy(() =>
+  import('./components/dialogs/ToolsDialogs').then((m) => ({ default: m.FormatsMatrixDialog }))
+);
+const SettingsDialog = lazy(() =>
+  import('./components/dialogs/ToolsDialogs').then((m) => ({ default: m.SettingsDialog }))
+);
+const SplitDialog = lazy(() =>
+  import('./components/dialogs/ToolsDialogs').then((m) => ({ default: m.SplitDialog }))
+);
+const BuildKitDialog = lazy(() =>
+  import('./components/dialogs/BuildKitDialog').then((m) => ({ default: m.BuildKitDialog }))
+);
 import { APP_NAME, APP_VERSION } from './version';
 import {
   ArchivePasswordError,
@@ -3346,6 +3383,7 @@ export default function App() {
       )}
 
       {/* ---------- Active Modals ---------- */}
+      <Suspense fallback={null}>
       {modal.type === 'add' && (
         <AddArchiveDialog
           defaultName={
@@ -4071,6 +4109,7 @@ export default function App() {
           )}
         </ModalFrame>
       )}
+      </Suspense>
     </div>
   );
 }

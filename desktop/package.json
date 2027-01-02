@@ -1,7 +1,7 @@
 {
   "name": "rjsp-archive-manager-desktop",
-  "version": "1.5.1",
-  "description": "RJSP Archive Manager v1.5.1 — Standalone Windows Desktop Application. Made by RJSP (Rodney Jan S. Parian).",
+  "version": "1.6.0",
+  "description": "RJSP Archive Manager v1.6.0 — Standalone Windows Desktop Application. Made by RJSP (Rodney Jan S. Parian).",
   "author": "RJSP (Rodney Jan S. Parian)",
   "main": "main.cjs",
   "private": true,

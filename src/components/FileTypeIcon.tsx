@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import {
   Archive,
   CornerLeftUp,
@@ -14,6 +15,21 @@ import {
   Terminal,
 } from 'lucide-react';
 
+const ARCHIVE_EXTS = new Set([
+  'zip', 'zipx', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'tbz2',
+  'xz', 'txz', 'zst', 'tzst', 'lz4', 'arj', 'lzh', 'cab', 'br',
+]);
+const DISC_EXTS = new Set(['iso', 'wim', 'vhd', 'vhdx', 'qcow2', 'dmg', 'udf']);
+const PKG_EXTS = new Set(['apk', 'jar', 'war', 'ear', 'epub', 'rpm', 'deb', 'xar']);
+const IMG_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'bmp', 'ico']);
+const SHEET_EXTS = new Set(['csv', 'xlsx', 'xls']);
+const EXEC_EXTS = new Set(['bat', 'ps1', 'sh', 'cmd', 'exe', 'dll', 'reg', 'nsh']);
+const CODE_EXTS = new Set([
+  'ts', 'tsx', 'js', 'jsx', 'json', 'xml', 'yml', 'yaml', 'html', 'css',
+  'ini', 'cfg', 'toml', 'py', 'cs', 'cpp', 'c', 'h', 'sql',
+]);
+const DOC_EXTS = new Set(['txt', 'md', 'log', 'pdf', 'doc', 'docx', 'license']);
+
 interface FileTypeIconProps {
   name: string;
   isDirectory?: boolean;
@@ -25,7 +41,7 @@ interface FileTypeIconProps {
   size?: number;
 }
 
-export function FileTypeIcon({
+function FileTypeIconComponent({
   name,
   isDirectory,
   isOpen,
@@ -48,8 +64,10 @@ export function FileTypeIcon({
   }
 
   const lower = name.toLowerCase();
+  const dot = lower.lastIndexOf('.');
+  const ext = dot >= 0 ? lower.slice(dot + 1) : '';
 
-  if (isArchive || /\.(zip|zipx|rar|7z|tar|gz|tgz|bz2|tbz2|xz|txz|zst|lz4|arj|lzh|cab|part\d+)$/i.test(lower)) {
+  if (isArchive || ARCHIVE_EXTS.has(ext) || /^part\d+$/.test(ext)) {
     return (
       <span className="relative inline-flex items-center justify-center shrink-0">
         <Archive size={size} className="text-[var(--accent)]" />
@@ -63,33 +81,35 @@ export function FileTypeIcon({
     );
   }
 
-  if (/\.(iso|wim|vhd|vhdx|qcow2|dmg|udf)$/i.test(lower)) {
+  if (DISC_EXTS.has(ext)) {
     return <HardDrive size={size} className="text-[#7da6d8] shrink-0" />;
   }
 
-  if (/\.(apk|jar|war|ear|epub|rpm|deb|xar)$/i.test(lower)) {
+  if (PKG_EXTS.has(ext)) {
     return <Package size={size} className="text-[#6cb88f] shrink-0" />;
   }
 
-  if (/\.(png|jpg|jpeg|gif|svg|webp|bmp|ico)$/i.test(lower)) {
+  if (IMG_EXTS.has(ext)) {
     return <FileImage size={size} className="text-[#75b6d9] shrink-0" />;
   }
 
-  if (/\.(csv|xlsx|xls)$/i.test(lower)) {
+  if (SHEET_EXTS.has(ext)) {
     return <FileSpreadsheet size={size} className="text-[#5db386] shrink-0" />;
   }
 
-  if (/\.(bat|ps1|sh|cmd|exe|dll|reg|nsh)$/i.test(lower)) {
+  if (EXEC_EXTS.has(ext)) {
     return <Terminal size={size} className="text-[#c9956b] shrink-0" />;
   }
 
-  if (/\.(ts|tsx|js|jsx|json|xml|yml|yaml|html|css|ini|cfg|toml|py|cs|cpp|c|h|sql)$/i.test(lower)) {
+  if (CODE_EXTS.has(ext)) {
     return <FileCode2 size={size} className="text-[#8ab4e8] shrink-0" />;
   }
 
-  if (/\.(txt|md|log|pdf|doc|docx|license)$/i.test(lower)) {
+  if (DOC_EXTS.has(ext)) {
     return <FileText size={size} className="text-[#b8bec9] shrink-0" />;
   }
 
   return <File size={size} className="text-[#949aa8] shrink-0" />;
 }
+
+export const FileTypeIcon = memo(FileTypeIconComponent);

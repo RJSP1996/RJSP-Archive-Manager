@@ -629,7 +629,14 @@ async function runBinary(exePath, args, opts = {}) {
   });
 }
 
+let _drivesCache = null;
+let _drivesCacheAt = 0;
+const DRIVES_CACHE_TTL_MS = 5000;
+
 async function listDrives() {
+  if (_drivesCache && Date.now() - _drivesCacheAt < DRIVES_CACHE_TTL_MS) {
+    return _drivesCache;
+  }
   const home = os.homedir();
   const quickFolders = [
     { id: 'win:desktop', label: 'Desktop', path: path.join(home, 'Desktop') },
@@ -660,7 +667,12 @@ async function listDrives() {
           totalBytes: Number(d.TotalSize || 0),
           freeBytes: Number(d.TotalFreeSpace || 0),
         }));
-      if (drives.length > 0) return { drives, quickFolders };
+      if (drives.length > 0) {
+        const result = { drives, quickFolders };
+        _drivesCache = result;
+        _drivesCacheAt = Date.now();
+        return result;
+      }
     } catch {
       // Fallback to direct drive-letter probing
     }

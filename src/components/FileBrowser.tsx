@@ -79,6 +79,8 @@ function FileBrowserComponent({
   onDropFiles,
 }: FileBrowserProps) {
   const anchorRef = useRef<string | null>(null);
+  const rowsRef = useRef<BrowserRowItem[]>(rows);
+  rowsRef.current = rows;
   const renameInputRef = useRef<HTMLInputElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const scrollRafRef = useRef<number | null>(null);
@@ -132,7 +134,7 @@ function FileBrowserComponent({
     const input = renameInputRef.current;
     if (!input) return;
     input.focus();
-    const row = rows.find((r) => r.keyPath === renamingKeyPath);
+    const row = rowsRef.current.find((r) => r.keyPath === renamingKeyPath);
     const val = input.value;
     if (row && !row.isDirectory) {
       const dot = val.lastIndexOf('.');
@@ -142,7 +144,7 @@ function FileBrowserComponent({
       }
     }
     input.select();
-  }, [renamingKeyPath, rows]);
+  }, [renamingKeyPath]);
 
   const handleRowClick = (e: React.MouseEvent, row: BrowserRowItem) => {
     e.stopPropagation();
@@ -318,7 +320,7 @@ function FileBrowserComponent({
                       ? 'bg-[var(--bg-selected)] text-white'
                       : 'text-[var(--text-primary)] hover:bg-[#2a2c32]'
                   } ${showGridLines ? 'border-b border-[var(--border-subtle)]/40' : ''}`}
-                  style={{ gridTemplateColumns: gridTemplate }}
+                  style={{ gridTemplateColumns: gridTemplate, contain: 'layout style paint' }}
                 >
                   <div className="flex items-center gap-2 px-3 min-w-0">
                     <FileTypeIcon

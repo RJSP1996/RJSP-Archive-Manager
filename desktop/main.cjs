@@ -157,9 +157,13 @@ function saveWindowState(win) {
 
 let mainWindow = null;
 
+const RESOLVED_APP_ICON = (() => {
+  const ico = path.join(__dirname, 'assets', 'icon.ico');
+  return fs.existsSync(ico) ? ico : undefined;
+})();
+
 function createMainWindow() {
   const state = loadWindowState();
-  const iconPath = path.join(__dirname, 'assets', 'icon.ico');
 
   mainWindow = new BrowserWindow({
     width: state.width,
@@ -171,7 +175,7 @@ function createMainWindow() {
     show: false,
     frame: false,
     backgroundColor: '#1e1f22',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: RESOLVED_APP_ICON,
     title: 'RJSP Archive Manager',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -234,7 +238,6 @@ function getOperationWindowDimensions(intent) {
 }
 
 function createOperationWindow(intent) {
-  const iconPath = path.join(__dirname, 'assets', 'icon.ico');
   const dim = getOperationWindowDimensions(intent);
 
   const opWin = new BrowserWindow({
@@ -246,7 +249,7 @@ function createOperationWindow(intent) {
     maximizable: false,
     center: true,
     backgroundColor: '#1e1f22',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: RESOLVED_APP_ICON,
     title: 'RJSP Archive Manager',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -453,8 +456,12 @@ ipcMain.handle('rjsp:system-info', () => {
   };
 });
 
+let cachedCodecs = null;
 function getCodecs() {
-  return nativeEngine.resolveCodecPaths(process.resourcesPath, __dirname);
+  if (!cachedCodecs) {
+    cachedCodecs = nativeEngine.resolveCodecPaths(process.resourcesPath, __dirname);
+  }
+  return cachedCodecs;
 }
 
 ipcMain.handle('rjsp:codec-status', () => getCodecs().status);
@@ -608,6 +615,11 @@ if (!gotLock) {
       ? bundledDir
       : distDir;
 
+    const MAX_ASSET_CACHE_BYTES = 16 * 1024 * 1024;
+    const MAX_SINGLE_ASSET_BYTES = 512 * 1024;
+    const assetCache = new Map();
+    let assetCacheBytes = 0;
+
     protocol.handle('app', async (request) => {
       try {
         const reqUrl = new URL(request.url);
@@ -619,6 +631,15 @@ if (!gotLock) {
         if (!target.startsWith(resolvedRoot + path.sep) && target !== resolvedRoot) {
           return new Response('Forbidden', { status: 403 });
         }
+
+        const cached = assetCache.get(target);
+        if (cached) {
+          return new Response(cached.data, {
+            status: 200,
+            headers: cached.headers,
+          });
+        }
+
         let st;
         try {
           st = await fs.promises.stat(target);
@@ -630,13 +651,19 @@ if (!gotLock) {
         }
         const ext = path.extname(target).toLowerCase();
         const data = await fs.promises.readFile(target);
-        return new Response(data, {
-          status: 200,
-          headers: {
-            'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-            ...(ext !== '.html' ? { 'Cache-Control': 'public, max-age=31536000, immutable' } : {}),
-          },
-        });
+        const headers = {
+          'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+          ...(ext !== '.html' ? { 'Cache-Control': 'public, max-age=31536000, immutable' } : {}),
+        };
+        if (
+          ext !== '.html' &&
+          data.byteLength <= MAX_SINGLE_ASSET_BYTES &&
+          assetCacheBytes + data.byteLength <= MAX_ASSET_CACHE_BYTES
+        ) {
+          assetCache.set(target, { data, headers });
+          assetCacheBytes += data.byteLength;
+        }
+        return new Response(data, { status: 200, headers });
       } catch {
         return new Response('Not found', { status: 404 });
       }

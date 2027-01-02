@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { formatBytes, formatRatio } from '../utils/formatters';
 
 interface StatusBarProps {
@@ -11,7 +12,7 @@ interface StatusBarProps {
   notice?: string | null;
 }
 
-export function StatusBar({
+function StatusBarComponent({
   totalItems,
   selectedCount,
   selectedBytes,
@@ -68,3 +69,5 @@ export function StatusBar({
     </footer>
   );
 }
+
+export const StatusBar = memo(StatusBarComponent);
